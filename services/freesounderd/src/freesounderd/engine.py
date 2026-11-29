@@ -88,6 +88,18 @@ CMD_STATE_HOLD = 6.0
 CONTROL_WAIT = 12.0  # s a play/pause waits for the one before it, at most
 
 
+def restart_would_cut(server_active: bool, source: str, state: str) -> bool:
+    """True if restarting snapserver now would stop the music.
+
+    Only while something plays: a paused source writes nothing into its
+    pipe, so the restart is harmless then (and a long pause must not hold
+    back the rename for ever).
+    """
+
+    # AirPlay runs inside snapserver: a restart ends the session even paused.
+    return server_active and (source == "airplay" or state == "playing")
+
+
 class EngineError(Exception):
     def __init__(self, status: int, detail: str) -> None:
         super().__init__(detail)
@@ -937,9 +949,14 @@ class Engine:
                 current = self.settings.snapserver_conf.read_text(encoding="utf-8")
             except OSError:
                 current = ""
-            # Renaming the AirPlay receiver needs a snapserver restart; wait
-            # until AirPlay stops rather than cut the music.
-            if current != conf and not (server_active and self.source == "airplay"):
+            # Renaming the AirPlay receiver (the group's name changes when
+            # rooms join or leave) needs a snapserver restart. Wait until
+            # the music pauses or stops: a restart breaks the pipe go-librespot,
+            # ffmpeg and mpd write into, and go-librespot then drops its
+            # output while Spotify still shows "playing" (0.6.21).
+            if current != conf and not restart_would_cut(
+                server_active, self.source, self.play_state()
+            ):
                 self.system.write_if_changed(self.settings.snapserver_conf, conf)
                 if server_active:
                     await self.system.systemctl("restart", SNAPSERVER_UNIT)

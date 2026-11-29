@@ -58,6 +58,11 @@ is still to do), 3, 4, 5, 6, 7, 9, 10, 11. Moved to 0.6.20: 8.
   control the room's group. BlueZ turns AVRCP presses into key events
   (uinput); freesounderd reads them (`speaker_keys.py`). Every press is
   logged as `speaker key: ...`.
+- **Grouping keeps Spotify playing** (fixed): adding a room renames the
+  group's AirPlay receiver, which restarted snapserver under the music.
+  go-librespot lost its pipe output and went silent while the Spotify app
+  still showed "<room> + 1" playing. The rename now waits until the music
+  pauses or stops.
 - Tidal: not added. Tidal's API allows full playback only in its own Player
   SDK (web, iOS, Android); Tidal Connect is for certified hardware partners.
   Tidal works from a phone over AirPlay.
