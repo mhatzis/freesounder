@@ -178,6 +178,15 @@ class AirplayVolumeBody(BaseModel):
     airplay_db: float = Field(ge=-144, le=0)
 
 
+class PlayUrlBody(BaseModel):
+    """Play one URL once (Home Assistant media, announcements)."""
+
+    url: str = Field(min_length=8, max_length=4000)
+    title: str | None = None
+    artist: str | None = None
+    image_url: str | None = None
+
+
 class SeekBody(BaseModel):
     position_ms: int = Field(ge=0)
 

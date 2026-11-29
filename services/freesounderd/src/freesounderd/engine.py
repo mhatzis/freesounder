@@ -2601,6 +2601,32 @@ class Engine:
         await self._start_media([track], 0, "podcast", seek=seek)
         return {"ok": True, "position": seek}
 
+    async def play_url(self, gid: str, body: dict[str, Any]) -> dict[str, Any]:
+        """Play one audio file or stream by URL once (Home Assistant media,
+        doorbell sounds, text-to-speech). Unlike a radio station it is not
+        restarted when it ends."""
+
+        url = str(body.get("url") or "")
+        if not url.startswith(("http://", "https://")):
+            raise EngineError(400, "Give an http(s) address to play.")
+        track = {
+            "url": url,
+            "title": body.get("title") or url.rsplit("/", 1)[-1].split("?", 1)[0] or "Audio",
+            "artist": body.get("artist"),
+            "album": None,
+            "duration": None,
+            "image_url": body.get("image_url"),
+        }
+        if is_sonos(gid):
+            await self.sonos.play_tracks(gid, [track], 0, 0.0)
+            self.broadcast_if_changed()
+            return {"ok": True}
+        leader = self._media_leader(gid)
+        if leader != self.id:
+            return await self.forward(leader, "POST", f"/api/v2/groups/{leader}/url/play", body)
+        await self._start_media([track], 0, "library")
+        return {"ok": True}
+
     def _media_leader(self, gid: str) -> str:
         if gid.endswith(SOLO_SUFFIX):
             raise EngineError(409, "This room is still playing for its old group.")

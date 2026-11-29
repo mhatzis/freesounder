@@ -39,6 +39,7 @@ from freesounderd.models import (
     LibraryShareBody,
     PlayerSettings,
     PlayerSettingsPatch,
+    PlayUrlBody,
     PodcastInfoBody,
     PodcastPlayBody,
     RadioPlayBody,
@@ -615,6 +616,10 @@ def create_app(
     @app.get("/api/v2/podcasts/feed")
     async def podcast_feed(url: str, fresh: bool = False) -> Any:
         return await engine.podcasts.feed(url, fresh=fresh)
+
+    @app.post("/api/v2/groups/{gid}/url/play")
+    async def play_url(gid: str, body: PlayUrlBody) -> dict[str, Any]:
+        return await engine.play_url(gid, body.model_dump(exclude_none=True))
 
     @app.post("/api/v2/groups/{gid}/podcast/play")
     async def podcast_play(gid: str, body: PodcastPlayBody) -> Any:

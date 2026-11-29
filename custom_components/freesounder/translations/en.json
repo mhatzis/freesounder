@@ -1,0 +1,28 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "title": "FreeSounder",
+        "description": "Enter the address of any FreeSounder player in your home. All rooms are added.",
+        "data": {
+          "host": "Player address",
+          "port": "Port"
+        }
+      },
+      "confirm": {
+        "title": "FreeSounder",
+        "description": "Add the FreeSounder home {name}? All of its rooms are added."
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not reach that player.",
+      "not_set_up": "That player is not set up yet. Set it up in the FreeSounder app first."
+    },
+    "abort": {
+      "already_configured": "This FreeSounder home is already added.",
+      "cannot_connect": "Could not reach the player.",
+      "not_set_up": "The player is not set up yet."
+    }
+  }
+}
