@@ -43,6 +43,7 @@ from freesounderd.snapcast import (
     stream_status,
 )
 from freesounderd.sonos import SonosError, SonosManager, is_sonos
+from freesounderd.speaker_keys import VOLUME_STEP, SpeakerKeys
 from freesounderd.spotify import (
     UNIT as SPOTIFY_UNIT,
 )
@@ -247,6 +248,7 @@ class Engine:
         self.spotify = LibrespotClient(settings.librespot_api, self.http)
         # Sonos speakers on the LAN as rooms (0.6.20).
         self.sonos = SonosManager(self.http, watching=lambda: bool(self._listeners))
+        self.speaker_keys = SpeakerKeys(self.speaker_key)
         self.sonos.on_change = self.broadcast_if_changed
         self.radio = RadioPlayer(
             settings.ffmpeg_bin, str(settings.run_dir / "radio.fifo"), settings.manage_system
@@ -624,6 +626,7 @@ class Engine:
             self.bt.start()
         if self.settings.manage_system:
             self.sonos.start()
+            self.speaker_keys.start()
         self._task = asyncio.create_task(self._loop())
         if self.library.shares():
             self._mount_task = asyncio.create_task(self._mount_library())
@@ -685,6 +688,7 @@ class Engine:
 
     async def stop(self) -> None:
         await self.sonos.stop()
+        await self.speaker_keys.stop()
         if self.bt is not None:
             await self.bt.stop()
         if self._task:
@@ -1955,6 +1959,18 @@ class Engine:
         errors = [r for r in results if isinstance(r, BaseException)]
         if errors and len(errors) == len(results):
             raise errors[0]
+
+    async def speaker_key(self, action: str) -> None:
+        """A button on this room's Bluetooth speaker (see speaker_keys.py)."""
+
+        if action in ("volume_up", "volume_down"):
+            step = VOLUME_STEP if action == "volume_up" else -VOLUME_STEP
+            level = int(self.group.get("volume", 40)) + step
+            await self.set_room_volume(self.id, max(0, min(100, level)), False)
+        elif action == "mute":
+            await self.set_room_volume(self.id, None, not bool(self.group.get("muted")))
+        else:
+            await self.control(self.id, action)
 
     async def control(self, gid: str, action: str) -> None:
         if is_sonos(gid):

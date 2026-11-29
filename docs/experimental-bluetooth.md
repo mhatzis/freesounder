@@ -71,6 +71,16 @@ It lives only on `exp/bt-transmitter`, so it can be dropped easily.
 | POST | `/api/v2/rooms/{id}/bluetooth/latency` | `{"latency_ms": 200}` |
 | DELETE | `/api/v2/rooms/{id}/bluetooth` | forget the speaker |
 
+## Speaker buttons
+
+The speaker's own buttons control its room (0.6.21): play/pause, next,
+previous, volume and mute go to the room's group like the app's buttons.
+Keys are ignored for 3 s after the speaker connects (many speakers send
+PLAY by themselves then). Each press is logged as
+`speaker key: <name> code=<n> -> <action>` in Diagnostics. A speaker that
+changes its own volume (AVRCP absolute volume) instead of sending volume keys
+changes only its own level, not the room's slider.
+
 ## Known limits
 
 - **Codec:** Debian's bluealsa has no AAC (fdk-aac is non-free), so speakers

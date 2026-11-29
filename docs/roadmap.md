@@ -51,6 +51,17 @@ is still to do), 3, 4, 5, 6, 7, 9, 10, 11. Moved to 0.6.20: 8.
   Activity).
 - App suggests Robust when Diagnostics shows Bluetooth-side gaps.
 
+## 0.6.21
+
+- **Bluetooth speaker buttons** (done): play/pause, next, previous (the
+  speaker turns double/triple presses into next/previous) and volume +/-
+  control the room's group. BlueZ turns AVRCP presses into key events
+  (uinput); freesounderd reads them (`speaker_keys.py`). Every press is
+  logged as `speaker key: ...`.
+- Tidal: not added. Tidal's API allows full playback only in its own Player
+  SDK (web, iOS, Android); Tidal Connect is for certified hardware partners.
+  Tidal works from a phone over AirPlay.
+
 ## Next (0.7.x)
 
 - **OTA updates** (from the `feat/ota` branch). Needed before licensing.

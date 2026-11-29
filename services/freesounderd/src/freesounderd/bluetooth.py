@@ -672,9 +672,7 @@ class BtOutput:
                 await self.backend.discover(max(2.0, min(20.0, seconds)))
                 devs = await self.backend.devices()
                 waited = 0.0
-                while waited < NAME_WAIT and any(
-                    not d.get("name") for d in devs if _is_speaker(d)
-                ):
+                while waited < NAME_WAIT and any(not d.get("name") for d in devs if _is_speaker(d)):
                     await self.backend.discover(NAME_ROUND)
                     waited += NAME_ROUND
                     devs = await self.backend.devices()
@@ -692,9 +690,7 @@ class BtOutput:
             if _is_speaker(d)
         ]
         # Paired first, then named before unnamed, then nearest first.
-        speakers.sort(
-            key=lambda d: (not d["paired"], not d["name"], -(d.get("rssi") or -999))
-        )
+        speakers.sort(key=lambda d: (not d["paired"], not d["name"], -(d.get("rssi") or -999)))
         return speakers
 
     async def use(self, mac: str, name: str | None = None) -> dict[str, Any]:

@@ -89,9 +89,7 @@ async def test_removing_a_member_never_touches_the_leader(lan: Lan, make_player)
     assert b.engine.group["follow"] is None and b.engine.source == "none"
 
 
-async def test_adding_a_playing_room_to_an_idle_room_keeps_the_music(
-    lan: Lan, make_player
-) -> None:
+async def test_adding_a_playing_room_to_an_idle_room_keeps_the_music(lan: Lan, make_player) -> None:
     """0.6.20: from idle room A, add playing room B: B's music plays in both."""
 
     a, b = await setup_household(make_player, ("10.0.0.1", "Pi 5"), ("10.0.0.2", "Pi 4"))
