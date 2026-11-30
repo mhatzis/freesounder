@@ -136,3 +136,50 @@ async def test_zone_with_sonos_streams_to_it(lan: Lan, make_player) -> None:
     await settle(lan, [a, b])
     assert zid not in b.engine._relays
     assert fake.transport[PATIO]["state"] == "STOPPED"
+
+
+async def test_adding_a_sonos_restarts_the_zone_device(lan: Lan, make_player) -> None:
+    """0.6.27: adding a Sonos changed the device's pipe, but only the name
+    was applied live; the device kept writing to snapserver's pipe and the
+    Sonos relay got nothing (Sonos 'playing', no sound)."""
+
+    a, b = await setup_household(make_player, ("10.0.0.1", "Pi 5"), ("10.0.0.2", "Pi 4"))
+    fake = FakeSonos({"10.0.0.50": (PATIO, "Patio")})
+
+    async def discover() -> set[str]:
+        return {"10.0.0.50"}
+
+    for p in (a, b):
+        mgr = SonosManager(
+            httpx.AsyncClient(transport=httpx.MockTransport(fake.handle)), discover=discover
+        )
+        p.engine.sonos = mgr
+        await mgr.refresh(force=True)
+    await settle(lan, [a, b])
+    res = await a.client.post("/api/v2/zones", json={"name": "Out back", "members": [b.id, a.id]})
+    zid = res.json()["id"]
+    await settle(lan, [a, b])
+    unit = f"freesounder-spotify-zone@{zid}.service"
+    assert b.engine.system.active.get(unit)
+    lan.spotify[f"{b.ip}:{PORT_BASE}"] = {}  # the device answers
+    # Renamed only: applied live, no restart.
+    await a.client.put(f"/api/v2/zones/{zid}", json={"name": "Back", "members": [b.id, a.id]})
+    await settle(lan, [a, b])
+    assert ("systemctl", "restart", unit) not in b.engine.system.calls
+    # The Sonos joins: new pipe, so the device must restart.
+    await a.client.put(
+        f"/api/v2/zones/{zid}", json={"name": "Back", "members": [b.id, a.id, f"sonos-{PATIO}"]}
+    )
+    await settle(lan, [a, b])
+    assert ("systemctl", "restart", unit) in b.engine.system.calls
+    conf = (b.settings.state_dir / "spotify-zones" / zid / "config.yml").read_text()
+    assert f"zone-{zid}.fifo" in conf
+
+
+def test_relay_reports_silence() -> None:
+    relay = ZoneRelay("/nonexistent", "/nonexistent", delay=1.0)
+    assert relay.silent_for() == 0.0
+    relay.started_at = 0.0
+    assert relay.silent_for() > 0
+    relay.bytes_in = 10
+    assert relay.silent_for() == 0.0

@@ -51,10 +51,13 @@ class ZoneRelay:
         self._sink_fd: int | None = None
         self.bytes_in = 0
         self.bytes_out = 0
+        self.started_at: float | None = None
+        self.warned = False
 
     # ------------------------------------------------------------ lifecycle
     def start(self) -> None:
         if self._task is None:
+            self.started_at = time.monotonic()
             self._task = asyncio.create_task(self._run())
 
     async def stop(self) -> None:
@@ -76,6 +79,13 @@ class ZoneRelay:
     @property
     def running(self) -> bool:
         return self._task is not None and not self._task.done()
+
+    def silent_for(self) -> float:
+        """Seconds the relay has run without any audio from the zone's device."""
+
+        if self.started_at is None or self.bytes_in:
+            return 0.0
+        return time.monotonic() - self.started_at
 
     def set_delay(self, seconds: float) -> None:
         self.delay = max(0.0, min(MAX_DELAY, seconds))

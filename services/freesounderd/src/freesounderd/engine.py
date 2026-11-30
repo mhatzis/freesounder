@@ -101,6 +101,10 @@ CMD_STATE_HOLD = 6.0
 CONTROL_WAIT = 12.0  # s a play/pause waits for the one before it, at most
 
 
+def _without_name(conf: str) -> str:
+    return "\n".join(ln for ln in conf.splitlines() if not ln.startswith("device_name:"))
+
+
 def restart_would_cut(server_active: bool, source: str, state: str) -> bool:
     """True if restarting snapserver now would stop the music.
 
@@ -2086,13 +2090,25 @@ class Engine:
             conf = render_config(
                 device_name=zone["name"], fifo=str(zone_fifo), api_port=port, wait_for_reader=True
             )
-            changed = self.system.write_if_changed(base / zid / "config.yml", conf, 0o600)
+            conf_path = base / zid / "config.yml"
+            try:
+                old_conf = conf_path.read_text(encoding="utf-8")
+            except OSError:
+                old_conf = ""
+            changed = self.system.write_if_changed(conf_path, conf, 0o600)
             unit = zone_unit(zid)
             if changed and await self.system.is_active(unit):
-                if self._zone_ports.get(zid) == port and zid in self._zone_clients:
+                # Only a new name can be applied live. Anything else (0.6.27:
+                # a Sonos added, so a new pipe) needs a restart, or the device
+                # kept writing to the old pipe and the relay got nothing.
+                rename_only = _without_name(old_conf) == _without_name(conf)
+                if rename_only and self._zone_ports.get(zid) == port and zid in self._zone_clients:
                     if not await self._zone_clients[zid].set_device_name(zone["name"]):
                         await self.system.systemctl("restart", unit)
                 else:
+                    logger.info(
+                        "zone %s: settings changed; restarting its Spotify device", zone["name"]
+                    )
                     await self.system.systemctl("restart", unit)
             if self.settings.manage_system and not fifo.exists():
                 with contextlib.suppress(OSError):
@@ -2141,6 +2157,13 @@ class Engine:
                 relay = self._relays.get(self.active_zone)
                 if zone is not None and relay is not None:
                     relay.set_delay(zone.get("delay_ms", 0) / 1000)
+                    if is_playing(status) and relay.silent_for() > 8 and not relay.warned:
+                        relay.warned = True
+                        logger.warning(
+                            "zone %s: Spotify says playing but no audio reached the Sonos "
+                            "relay after 8 s (the zone's Spotify device writes elsewhere?)",
+                            zone["name"],
+                        )
         for zone in hosted:
             if zone["id"] == self.active_zone:
                 continue
