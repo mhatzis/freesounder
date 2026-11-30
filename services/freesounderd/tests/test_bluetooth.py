@@ -375,7 +375,8 @@ def test_select_plays_nothing_while_the_speaker_is_away(tmp_path: Path) -> None:
     assert got["bt_waiting"] == "1"
     assert "Patio Boom not connected" in got["reason"] and "wired output stays off" in got["reason"]
     env = (tmp_path / "player.env").read_text()
-    assert env == "SNAPCLIENT_PLAYER=\n"
+    # 0.6.25: the paced file player, not ALSA null (which spun at 100% CPU).
+    assert env == 'SNAPCLIENT_PLAYER="--player file:filename=null"\n'
 
 
 @needs_bash
@@ -782,3 +783,24 @@ def test_keepalive_level_only_for_a_bluetooth_output(tmp_path: Path) -> None:
     assert bt_keepalive_db({"kind": "bluetooth"}, cfg) == 0.0
     assert render_params(PlayerSettings(), -50) == "fsdsp1 0 0 0 0 -50\n"
     assert render_params(PlayerSettings()) == "fsdsp1 0 0 0 0\n"  # wired: unchanged
+
+
+def test_failed_reconnects_log_once_a_minute_with_a_hint(caplog) -> None:
+    """0.6.25: a refusing speaker filled Diagnostics with a line every 10 s."""
+
+    import logging
+
+    from freesounderd import bluetooth as bt
+
+    out = bt.BtOutput.__new__(bt.BtOutput)
+    out.failures, out.last_failure, out._retry = 0, None, 10.0
+    caplog.set_level(logging.INFO, logger="freesounderd.bluetooth")
+    for _ in range(3):
+        out._note_failure("AA", "Connect: org.bluez.Error.InProgress br-connection-busy")
+    assert out.failures == 0, "BlueZ already connecting is not a failure"
+    for _ in range(12):
+        out._note_failure("AA", "Connect: org.bluez.Error.Failed Connection refused (111)")
+    lines = [r.getMessage() for r in caplog.records if "not reachable" in r.getMessage()]
+    assert len(lines) == 3, "1st, 6th and 12th try only"
+    assert "connected to another phone" in lines[0]
+    assert "12 tries so far" in lines[-1]

@@ -344,6 +344,12 @@ PLAYER_ENV=${FREESOUNDER_PLAYER_ENV:-/run/freesounder/snapclient-player.env}
 player='SNAPCLIENT_PLAYER='
 if [[ $kind == bluetooth ]]; then
 	player="SNAPCLIENT_PLAYER=\"--player alsa:buffer_time=${FREESOUNDER_BT_BUFFER_MS:-400},fragments=${FREESOUNDER_BT_FRAGMENTS:-8}\""
+elif [[ $kind == null ]]; then
+	# ALSA's null device has no clock: snapclient wrote into it as fast as it
+	# could and kept a whole core busy (0.6.25; seen while a Bluetooth room
+	# waited for its speaker). snapclient's file player is paced (50 ms of
+	# audio every 50 ms) and filename=null discards it.
+	player='SNAPCLIENT_PLAYER="--player file:filename=null"'
 fi
 changed=0
 [[ "$(cat "$OUT" 2>/dev/null)" != "$old_out" ]] && changed=1

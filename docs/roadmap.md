@@ -88,6 +88,17 @@ is still to do), 3, 4, 5, 6, 7, 9, 10, 11. Moved to 0.6.20: 8.
 - Diagnostics: what the Sonos search found (and a hint when nothing
   answered), and the zones a player shows in Spotify.
 
+## 0.6.25
+
+- **snapclient at 100% CPU** while a Bluetooth room waited for its speaker
+  (and in any room without a sound card): ALSA's null device has no clock,
+  so snapclient wrote into it as fast as it could. The null sink now uses
+  snapclient's paced file player (`--player file:filename=null`).
+- Bluetooth reconnects: "a connect is already in progress" is not counted
+  as a failure; failures are logged on the 1st try and then once a minute,
+  with a hint (refused = connected elsewhere or forgotten; timed out = off
+  or out of range). Still tries every 10 s.
+
 ## Next (0.7.x)
 
 - **OTA updates** (from the `feat/ota` branch). Needed before licensing.

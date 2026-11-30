@@ -539,6 +539,10 @@ class BtOutput:
         self.connected = False
         self._retry_at = 0.0
         self._retry = RETRY_MIN
+        # Failed reconnects in a row (0.6.25: logged once a minute, not every
+        # 10 s, with a hint when the speaker refuses).
+        self.failures = 0
+        self.last_failure: str | None = None
         self._task: asyncio.Task[None] | None = None
         self._last_active: bool | None = None
 
@@ -851,18 +855,20 @@ class BtOutput:
                     self._retry = RETRY_MIN
                     self._retry_at = now + RETRY_MIN
                     self.connected = True
+                    if self.failures:
+                        logger.info(
+                            "bluetooth speaker %s connected again after %d tries",
+                            cfg["mac"],
+                            self.failures + 1,
+                        )
+                    self.failures, self.last_failure = 0, None
                     with contextlib.suppress(Exception):
                         pcms = await self.backend.a2dp_pcms()
                         self.codec = pcms.get(cfg["mac"])
                         ready = cfg["mac"] in pcms
                 except Exception as exc:  # noqa: BLE001
                     self._retry_at = now + self._retry
-                    logger.info(
-                        "bluetooth speaker %s not reachable (%s); next try in %.0f s",
-                        cfg["mac"],
-                        exc,
-                        self._retry,
-                    )
+                    self._note_failure(cfg["mac"], str(exc) or type(exc).__name__)
                     self._retry = min(RETRY_MAX, self._retry * 2)
         active = bool(ready and cfg["mac"] and cfg["enabled"])
         self.ready = ready
@@ -873,6 +879,33 @@ class BtOutput:
                 )
             self._last_active = active
             await self._reselect()
+
+    def _note_failure(self, mac: str, reason: str) -> None:
+        if "InProgress" in reason or "connection-busy" in reason:
+            # BlueZ is already connecting (its own reconnect): not a failure.
+            logger.debug("bluetooth speaker %s: a connect is already in progress", mac)
+            return
+        self.failures += 1
+        self.last_failure = reason
+        if self.failures != 1 and self.failures % 6:
+            return
+        hint = ""
+        low = reason.lower()
+        if "refused" in low or "reset by peer" in low or "rejected" in low:
+            hint = (
+                "; the speaker refuses: it is probably connected to another phone or device, "
+                "or has forgotten this player (turn it off and on, or pair it again)"
+            )
+        elif "timed out" in low or "host is down" in low or "page timeout" in low:
+            hint = "; the speaker is off, asleep or out of range"
+        logger.info(
+            "bluetooth speaker %s not reachable (%s), %d tries so far; trying every %.0f s%s",
+            mac,
+            reason,
+            self.failures,
+            self._retry,
+            hint,
+        )
 
     async def run(self) -> None:
         while True:
