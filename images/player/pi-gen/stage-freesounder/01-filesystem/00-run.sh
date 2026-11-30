@@ -28,6 +28,8 @@ install -m 0755 files/usr/lib/freesounder/apply-dsp-config "${ROOTFS_DIR}/usr/li
 install -m 0755 files/usr/lib/freesounder/select-audio-output "${ROOTFS_DIR}/usr/lib/freesounder/select-audio-output"
 install -m 0755 files/usr/lib/freesounder/airplay-volume "${ROOTFS_DIR}/usr/lib/freesounder/airplay-volume"
 install -m 0644 files/etc/shairport-sync.conf "${ROOTFS_DIR}/etc/shairport-sync.conf"
+install -d "${ROOTFS_DIR}/etc/modules-load.d"
+install -m 0644 files/etc/modules-load.d/freesounder-uinput.conf "${ROOTFS_DIR}/etc/modules-load.d/freesounder-uinput.conf"
 install -m 0755 files/usr/lib/freesounder/apply-player-settings "${ROOTFS_DIR}/usr/lib/freesounder/apply-player-settings"
 install -m 0644 files/usr/lib/tmpfiles.d/freesounder.conf "${ROOTFS_DIR}/usr/lib/tmpfiles.d/freesounder.conf"
 install -m 0755 files/usr/lib/freesounder/run-boot-doctor "${ROOTFS_DIR}/usr/lib/freesounder/run-boot-doctor"
