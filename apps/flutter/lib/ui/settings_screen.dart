@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../api/connection_prefs.dart';
@@ -9,6 +10,7 @@ import '../spotify/ui/spotify_screen.dart';
 import '../state/playback_store.dart';
 import 'add_player_sheet.dart';
 import 'radio_screen.dart';
+import 'zones_screen.dart';
 
 /// Household connection: discovered systems, manual address, demo switch.
 class SettingsScreen extends ConsumerStatefulWidget {
@@ -39,9 +41,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
   void _onVersionTap() {
     _versionTaps += 1;
-    if (_versionTaps == 7) {
-      ref.read(developerModeProvider.notifier).set(true);
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(content: Text('Developer mode on')));
+    if (_versionTaps >= 7) {
+      _versionTaps = 0;
+      ref.read(developerModeProvider.notifier).toggle();
+      final on = ref.read(developerModeProvider);
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(content: Text(on ? 'Developer mode on' : 'Developer mode off')),
+      );
     }
   }
 
@@ -70,10 +76,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           Text('System', style: text.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
           const SizedBox(height: 8),
           _StatusCard(state: state, developer: ref.watch(developerModeProvider)),
+          if (state.connected && !state.mockMode) const _HomeCode(),
           if (state.error != null) ...[
             const SizedBox(height: 8),
             Text(state.error!, style: text.bodySmall?.copyWith(color: scheme.error)),
           ],
+          // 0.6.19: picking a player by address is a developer tool now; it
+          // also shows in demo mode and when the app cannot reach the home.
+          if (ref.watch(developerModeProvider) || !state.connected || state.mockMode) ...[
           const SizedBox(height: 24),
           Text('Connect', style: text.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
           const SizedBox(height: 4),
@@ -135,6 +145,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ),
             ],
           ),
+          ],
           const SizedBox(height: 28),
           Text('Demo', style: text.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
           const SizedBox(height: 4),
@@ -212,6 +223,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 onTap: () => showSpotifyScreen(context),
               );
             },
+          ),
+          ListTile(
+            key: const Key('zones-tile'),
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.speaker_group_outlined),
+            title: const Text('Zones'),
+            subtitle: const Text('Rooms that show in Spotify as one speaker and group by themselves'),
+            onTap: () => showZonesScreen(context),
           ),
           const ListTile(
             key: Key('streaming-hint-tile'),
@@ -293,4 +312,43 @@ Future<void> showResetHelp(BuildContext context) {
       actions: [TextButton(onPressed: () => Navigator.of(dialog).pop(), child: const Text('OK'))],
     ),
   );
+}
+
+
+/// The home's join code, for another phone on this Wi-Fi (0.6.19).
+class _HomeCode extends ConsumerStatefulWidget {
+  const _HomeCode();
+
+  @override
+  ConsumerState<_HomeCode> createState() => _HomeCodeState();
+}
+
+class _HomeCodeState extends ConsumerState<_HomeCode> {
+  late final Future<String?> _code = ref.read(playbackProvider.notifier).homeJoinCode();
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<String?>(
+      future: _code,
+      builder: (context, snap) {
+        final code = snap.data;
+        if (code == null) {
+          return const SizedBox.shrink();
+        }
+        final shown = '${code.substring(0, 3)} ${code.substring(3)}';
+        return ListTile(
+          key: const Key('home-join-code'),
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.group_add_outlined),
+          title: Text('Home code: $shown'),
+          subtitle: const Text('Another phone on this Wi-Fi joins your home with this code.'),
+          trailing: IconButton(
+            tooltip: 'Copy code',
+            icon: const Icon(Icons.copy),
+            onPressed: () => Clipboard.setData(ClipboardData(text: code)),
+          ),
+        );
+      },
+    );
+  }
 }
