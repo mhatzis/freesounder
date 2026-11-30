@@ -60,8 +60,7 @@ class _ZonesScreenState extends ConsumerState<ZonesScreen> {
     }
   }
 
-  List<Room> _rooms() =>
-      [for (final r in ref.read(playbackProvider).rooms) if (!r.isGroup && !r.isSonos) r];
+  List<Room> _rooms() => [for (final r in ref.read(playbackProvider).rooms) if (!r.isGroup) r];
 
   Future<void> _edit([Zone? zone]) async {
     final client = _client;
@@ -123,11 +122,13 @@ class _ZonesScreenState extends ConsumerState<ZonesScreen> {
                     subtitle: Text(
                       [
                         zone.memberIds.map((id) => names[id] ?? 'Removed room').join(', '),
+                        if (zone.delayMs != null)
+                          'Sonos in time: rooms ${(zone.delayMs! / 1000).toStringAsFixed(1)} s later',
                         if (zone.active) 'Playing from Spotify',
                         if (zone.hostId == null) 'All its rooms are off',
                       ].join('\n'),
                     ),
-                    isThreeLine: zone.active || zone.hostId == null,
+                    isThreeLine: zone.active || zone.hostId == null || zone.delayMs != null,
                     trailing: const Icon(Icons.chevron_right),
                     onTap: () => _edit(zone),
                   ),
@@ -138,6 +139,9 @@ class _ZonesScreenState extends ConsumerState<ZonesScreen> {
     );
   }
 }
+
+/// Where the Sonos delay starts (a typical Sonos live-stream buffer).
+const defaultSonosDelayMs = 3000;
 
 /// Create or change a zone: a name and at least two rooms.
 class ZoneEditor extends StatefulWidget {
@@ -154,6 +158,7 @@ class ZoneEditor extends StatefulWidget {
 class _ZoneEditorState extends State<ZoneEditor> {
   late final TextEditingController _name = TextEditingController(text: widget.zone?.name ?? '');
   late final List<String> _members = [...?widget.zone?.memberIds];
+  late double _delay = (widget.zone?.delayMs ?? defaultSonosDelayMs) / 1000;
   var _busy = false;
   String? _error;
 
@@ -163,7 +168,26 @@ class _ZoneEditorState extends State<ZoneEditor> {
     super.dispose();
   }
 
-  bool get _valid => _name.text.trim().isNotEmpty && _members.length >= 2;
+  bool get _hasSonos => widget.rooms.any((r) => r.isSonos && _members.contains(r.id));
+
+  bool get _valid =>
+      _name.text.trim().isNotEmpty &&
+      _members.length >= 2 &&
+      widget.rooms.any((r) => !r.isSonos && _members.contains(r.id));
+
+  int? get _delayMs => _hasSonos ? (_delay * 1000).round() : null;
+
+  /// Moving the slider on a saved zone applies at once, so it can be tuned
+  /// by ear while the zone plays.
+  Future<void> _applyDelay() async {
+    final zone = widget.zone;
+    if (zone == null || !_valid) return;
+    try {
+      await widget.client.updateZone(zone.id, _name.text.trim(), _members, delayMs: _delayMs);
+    } catch (err) {
+      if (mounted) setState(() => _error = userMessageFor(err));
+    }
+  }
 
   Future<void> _save() async {
     setState(() {
@@ -173,9 +197,9 @@ class _ZoneEditorState extends State<ZoneEditor> {
     try {
       final zone = widget.zone;
       if (zone == null) {
-        await widget.client.createZone(_name.text.trim(), _members);
+        await widget.client.createZone(_name.text.trim(), _members, delayMs: _delayMs);
       } else {
-        await widget.client.updateZone(zone.id, _name.text.trim(), _members);
+        await widget.client.updateZone(zone.id, _name.text.trim(), _members, delayMs: _delayMs);
       }
       if (mounted) Navigator.of(context).pop(true);
     } catch (err) {
@@ -259,7 +283,11 @@ class _ZoneEditorState extends State<ZoneEditor> {
                 contentPadding: EdgeInsets.zero,
                 value: _members.contains(room.id),
                 title: Text(room.name),
-                subtitle: room.available ? null : const Text('Off'),
+                subtitle: !room.available
+                    ? const Text('Off')
+                    : room.isSonos
+                    ? const Text('Sonos')
+                    : null,
                 onChanged: _busy
                     ? null
                     : (on) => setState(() {
@@ -270,6 +298,26 @@ class _ZoneEditorState extends State<ZoneEditor> {
                           }
                         }),
               ),
+            if (_hasSonos) ...[
+              const SizedBox(height: 12),
+              Text('Sonos delay: ${_delay.toStringAsFixed(1)} s', style: text.titleSmall),
+              Text(
+                'Sonos plays a few seconds behind. The FreeSounder rooms in this zone wait this '
+                'long so they play in time with it. Play to the zone in Spotify and move the slider '
+                'until they sound together. Pause and skip then take this long in those rooms.',
+                style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+              ),
+              Slider(
+                key: const Key('zone-delay'),
+                value: _delay,
+                min: 0,
+                max: 8,
+                divisions: 80,
+                label: '${_delay.toStringAsFixed(1)} s',
+                onChanged: _busy ? null : (v) => setState(() => _delay = v),
+                onChangeEnd: (_) => _applyDelay(),
+              ),
+            ],
             if (_error != null) ...[
               const SizedBox(height: 8),
               Text(_error!, style: text.bodyMedium?.copyWith(color: scheme.error)),

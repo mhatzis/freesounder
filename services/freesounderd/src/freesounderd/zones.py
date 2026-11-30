@@ -26,6 +26,9 @@ MIN_ROOMS = 2
 NAME_MAX = 40
 PORT_BASE = 3700  # go-librespot API ports of the zone devices on a host
 UNIT_PREFIX = "freesounder-spotify-zone@"
+SONOS_PREFIX = "sonos-"
+DEFAULT_SONOS_DELAY_MS = 3000  # a typical Sonos live-stream buffer (0.6.23)
+MAX_DELAY_MS = 8000
 
 
 class ZoneError(ValueError):
@@ -42,7 +45,30 @@ def _clean(zone: dict[str, Any]) -> dict[str, Any]:
     for rid in zone.get("members") or []:
         if isinstance(rid, str) and rid and rid not in members:
             members.append(rid)
-    return {"id": str(zone["id"]), "name": name[:NAME_MAX], "members": members}
+    out: dict[str, Any] = {"id": str(zone["id"]), "name": name[:NAME_MAX], "members": members}
+    if has_sonos(out):
+        try:
+            delay = int(zone.get("delay_ms", DEFAULT_SONOS_DELAY_MS))
+        except (TypeError, ValueError):
+            delay = DEFAULT_SONOS_DELAY_MS
+        out["delay_ms"] = max(0, min(MAX_DELAY_MS, delay))
+    return out
+
+
+def is_sonos(rid: str) -> bool:
+    return rid.startswith(SONOS_PREFIX)
+
+
+def has_sonos(zone: dict[str, Any]) -> bool:
+    return any(is_sonos(m) for m in zone["members"])
+
+
+def sonos_members(zone: dict[str, Any]) -> list[str]:
+    return [m for m in zone["members"] if is_sonos(m)]
+
+
+def player_members(zone: dict[str, Any]) -> list[str]:
+    return [m for m in zone["members"] if not is_sonos(m)]
 
 
 def validate(name: str, members: list[str], known: set[str]) -> tuple[str, list[str]]:
@@ -60,6 +86,10 @@ def validate(name: str, members: list[str], known: set[str]) -> tuple[str, list[
         raise ZoneError("A zone can only hold FreeSounder rooms of this home.")
     if len(rooms) < MIN_ROOMS:
         raise ZoneError(f"A zone needs at least {MIN_ROOMS} rooms.")
+    if all(is_sonos(r) for r in rooms):
+        raise ZoneError(
+            "A zone needs at least one FreeSounder room (group Sonos speakers in the Sonos app)."
+        )
     return name, rooms
 
 
@@ -110,25 +140,50 @@ class Zones:
         self._save(zones[:MAX_ZONES], rev)
         return True
 
-    def create(self, name: str, members: list[str], known: set[str]) -> dict[str, Any]:
+    def create(
+        self, name: str, members: list[str], known: set[str], delay_ms: int | None = None
+    ) -> dict[str, Any]:
         name, members = validate(name, members, known)
         zones = self.list()
         if len(zones) >= MAX_ZONES:
             raise ZoneError(f"At most {MAX_ZONES} zones.")
         if any(z["name"].lower() == name.lower() for z in zones):
             raise ZoneError("There is already a zone with that name.")
-        zone = {"id": "z" + secrets.token_hex(4), "name": name, "members": members}
+        zone = _clean(
+            {
+                "id": "z" + secrets.token_hex(4),
+                "name": name,
+                "members": members,
+                **({"delay_ms": delay_ms} if delay_ms is not None else {}),
+            }
+        )
         self._save([*zones, zone])
         return zone
 
-    def update(self, zid: str, name: str, members: list[str], known: set[str]) -> dict[str, Any]:
+    def update(
+        self,
+        zid: str,
+        name: str,
+        members: list[str],
+        known: set[str],
+        delay_ms: int | None = None,
+    ) -> dict[str, Any]:
         name, members = validate(name, members, known)
         zones = self.list()
-        if not any(z["id"] == zid for z in zones):
+        old = next((z for z in zones if z["id"] == zid), None)
+        if old is None:
             raise KeyError(zid)
         if any(z["name"].lower() == name.lower() and z["id"] != zid for z in zones):
             raise ZoneError("There is already a zone with that name.")
-        zone = {"id": zid, "name": name, "members": members}
+        delay = delay_ms if delay_ms is not None else old.get("delay_ms")
+        zone = _clean(
+            {
+                "id": zid,
+                "name": name,
+                "members": members,
+                **({"delay_ms": delay} if delay is not None else {}),
+            }
+        )
         self._save([zone if z["id"] == zid else z for z in zones])
         return zone
 
@@ -154,7 +209,7 @@ class Zones:
 def host_for(zone: dict[str, Any], alive: Callable[[str], bool]) -> str | None:
     """The player that shows this zone in Spotify: its first room that is on."""
 
-    return next((rid for rid in zone["members"] if alive(rid)), None)
+    return next((rid for rid in player_members(zone) if alive(rid)), None)
 
 
 def ports(hosted: list[dict[str, Any]]) -> dict[str, int]:

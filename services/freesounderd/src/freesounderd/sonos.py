@@ -456,6 +456,12 @@ class SonosManager:
         }
 
     # -------------------------------------------------------------- controls
+    def get(self, room_id: str) -> dict[str, Any] | None:
+        """The speaker if it is known and reachable (zones, 0.6.23)."""
+
+        sp = self.speakers.get(uid_of(room_id))
+        return sp if sp is not None and sp.get("available") else None
+
     def _speaker(self, room_id: str) -> dict[str, Any]:
         sp = self.speakers.get(uid_of(room_id))
         if sp is None:

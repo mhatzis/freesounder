@@ -132,11 +132,14 @@ class ControlApiClient {
     return [for (final item in data) Zone.fromJson(item as Map<String, dynamic>)];
   }
 
-  Future<void> createZone(String name, List<String> memberIds) =>
-      _send('POST', '/api/v2/zones', {'name': name, 'members': memberIds});
+  Future<void> createZone(String name, List<String> memberIds, {int? delayMs}) =>
+      _send('POST', '/api/v2/zones', {'name': name, 'members': memberIds, 'delay_ms': ?delayMs});
 
-  Future<void> updateZone(String id, String name, List<String> memberIds) =>
-      _send('PUT', '/api/v2/zones/${Uri.encodeComponent(id)}', {'name': name, 'members': memberIds});
+  Future<void> updateZone(String id, String name, List<String> memberIds, {int? delayMs}) => _send(
+        'PUT',
+        '/api/v2/zones/${Uri.encodeComponent(id)}',
+        {'name': name, 'members': memberIds, 'delay_ms': ?delayMs},
+      );
 
   Future<void> deleteZone(String id) => _send('DELETE', '/api/v2/zones/${Uri.encodeComponent(id)}');
 

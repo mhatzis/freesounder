@@ -67,6 +67,18 @@ is still to do), 3, 4, 5, 6, 7, 9, 10, 11. Moved to 0.6.20: 8.
   SDK (web, iOS, Android); Tidal Connect is for certified hardware partners.
   Tidal works from a phone over AirPlay.
 
+## 0.6.23
+
+- **Sonos speakers in zones** (done). Sonos keeps its own timing, so it gets
+  the zone's music as an MP3 live stream (`/api/v2/zones/{id}/stream.mp3`)
+  and plays it a few seconds late (its buffer). The zone's Spotify device
+  writes into its own pipe; a relay on the host (`zone_relay.py`) sends the
+  audio to the Sonos at once and to snapserver `delay_ms` later, so the
+  FreeSounder rooms play in time with the Sonos. The delay is a slider in
+  the zone (default 3 s, 0-8 s), tuned by ear while the zone plays. Only
+  zones with a Sonos are delayed; pause/skip take that long in their
+  FreeSounder rooms. A zone needs at least one FreeSounder room.
+
 ## Next (0.7.x)
 
 - **OTA updates** (from the `feat/ota` branch). Needed before licensing.

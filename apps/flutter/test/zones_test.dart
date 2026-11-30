@@ -118,4 +118,54 @@ void main() {
       'members': ['bed', 'study'],
     });
   });
+
+  testWidgets('a zone with a Sonos shows the delay slider and sends it', (tester) async {
+    final sent = <(String, String, Object?)>[];
+    final client = ControlApiClient(
+      baseUrl: 'http://10.0.0.2:8080',
+      httpClient: MockClient((r) async {
+        sent.add((r.method, r.url.path, r.body.isEmpty ? null : jsonDecode(r.body)));
+        return http.Response('{}', 200);
+      }),
+    );
+    const rooms = [
+      Room(id: 'lounge', name: 'Lounge'),
+      Room(id: 'sonos-P', name: 'Patio', kind: 'sonos'),
+    ];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () => showModalBottomSheet<bool>(
+                context: context,
+                isScrollControlled: true,
+                builder: (_) => ZoneEditor(client: client, rooms: rooms),
+              ),
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('zone-name')), 'Out back');
+    await tester.tap(find.byKey(const Key('zone-room-lounge')));
+    await tester.pump();
+    expect(find.byKey(const Key('zone-delay')), findsNothing);
+    await tester.tap(find.byKey(const Key('zone-room-sonos-P')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('zone-delay')), findsOneWidget);
+    expect(find.text('Sonos delay: 3.0 s'), findsOneWidget);
+    await tester.ensureVisible(find.byKey(const Key('zone-save')));
+    await tester.tap(find.byKey(const Key('zone-save')));
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+    await tester.pumpAndSettle();
+    expect(sent.single.$3, {
+      'name': 'Out back',
+      'members': ['lounge', 'sonos-P'],
+      'delay_ms': 3000,
+    });
+  });
 }

@@ -183,6 +183,9 @@ class ZoneBody(BaseModel):
 
     name: str = Field(min_length=1, max_length=40)
     members: list[str] = Field(min_length=2, max_length=32)
+    # Zones with Sonos speakers (0.6.23): how much later the FreeSounder rooms
+    # play, to line up with Sonos' own stream buffer.
+    delay_ms: int | None = Field(default=None, ge=0, le=8000)
 
 
 class SeekBody(BaseModel):

@@ -18,6 +18,7 @@ import os
 import re
 import shutil
 import time
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -66,7 +67,15 @@ from freesounderd.system import System
 from freesounderd.upnp import UNIT as UPNP_UNIT
 from freesounderd.upnp import RendererInfo
 from freesounderd.upnp import render_conf as render_upnp_conf
-from freesounderd.zones import ZoneError, Zones, host_for
+from freesounderd.zone_relay import ZoneRelay
+from freesounderd.zones import (
+    ZoneError,
+    Zones,
+    has_sonos,
+    host_for,
+    player_members,
+    sonos_members,
+)
 from freesounderd.zones import ports as zone_ports
 from freesounderd.zones import unit_name as zone_unit
 
@@ -270,6 +279,8 @@ class Engine:
         self._zone_ports: dict[str, int] = {}
         self.active_zone: str | None = None
         self._zone_task: asyncio.Task[None] | None = None
+        # Zones with Sonos speakers (0.6.23): zone id -> delay relay.
+        self._relays: dict[str, ZoneRelay] = {}
         # Sonos speakers on the LAN as rooms (0.6.20).
         self.sonos = SonosManager(self.http, watching=lambda: bool(self._listeners))
         self.speaker_keys = SpeakerKeys(self.speaker_key)
@@ -2025,7 +2036,21 @@ class Engine:
         return rid == self.id or self.peer_alive(rid)
 
     def _zone_rooms(self) -> set[str]:
-        return {r["id"] for r in self.rooms() if not is_sonos(r["id"]) and not r.get("is_group")}
+        """Rooms a zone may hold: this home's players and the Sonos speakers seen."""
+
+        return {r["id"] for r in self.rooms() if not r.get("is_group")}
+
+    def _zone_fifo(self, zone: dict[str, Any]) -> Path:
+        """Where the zone's Spotify device writes: snapserver's pipe, or the
+        relay's own pipe for a zone with Sonos speakers."""
+
+        if has_sonos(zone):
+            return self.settings.run_dir / f"zone-{zone['id']}.fifo"
+        return self.settings.run_dir / "spotify.fifo"
+
+    def zone_stream_url(self, zid: str) -> str:
+        ip = self.settings.advertise_ip or local_ip()
+        return f"http://{ip}:{self.settings.port}/api/v2/zones/{zid}/stream.mp3"
 
     async def _zone_rules(self) -> None:
         """Run a Spotify device for each zone this player hosts, and group
@@ -2037,8 +2062,13 @@ class Engine:
         fifo = self.settings.run_dir / "spotify.fifo"
         for zone in hosted:
             zid, port = zone["id"], ports[zone["id"]]
+            zone_fifo = self._zone_fifo(zone)
+            if zone_fifo != fifo and not zone_fifo.exists():
+                with contextlib.suppress(OSError):
+                    zone_fifo.parent.mkdir(parents=True, exist_ok=True)
+                    os.mkfifo(zone_fifo)
             conf = render_config(
-                device_name=zone["name"], fifo=str(fifo), api_port=port, wait_for_reader=True
+                device_name=zone["name"], fifo=str(zone_fifo), api_port=port, wait_for_reader=True
             )
             changed = self.system.write_if_changed(base / zid / "config.yml", conf, 0o600)
             unit = zone_unit(zid)
@@ -2066,8 +2096,10 @@ class Engine:
             self._zone_clients.pop(zid, None)
             self._zone_ports.pop(zid, None)
             shutil.rmtree(base / zid, ignore_errors=True)
+            with contextlib.suppress(OSError):
+                (self.settings.run_dir / f"zone-{zid}.fifo").unlink()
             if self.active_zone == zid:
-                self.active_zone = None
+                await self._end_zone(zid)
         await self._zone_playback(hosted)
 
     async def _zone_playback(self, hosted: list[dict[str, Any]]) -> None:
@@ -2078,7 +2110,7 @@ class Engine:
             status = await client.status() if client else None
             if not (is_playing(status) or is_paused(status)):
                 logger.info("zone %s: stopped", self.active_zone)
-                self.active_zone = None
+                await self._end_zone(self.active_zone)
             elif is_playing(await self._spotify_main.status()):
                 # The room's own Spotify device started (another account):
                 # last one started wins.
@@ -2086,8 +2118,13 @@ class Engine:
                 if client is not None:
                     with contextlib.suppress(httpx.HTTPError):
                         await client.command("pause")
-                self.active_zone = None
+                await self._end_zone(self.active_zone)
                 return
+            else:
+                zone = next((z for z in hosted if z["id"] == self.active_zone), None)
+                relay = self._relays.get(self.active_zone)
+                if zone is not None and relay is not None:
+                    relay.set_delay(zone.get("delay_ms", 0) / 1000)
         for zone in hosted:
             if zone["id"] == self.active_zone:
                 continue
@@ -2106,8 +2143,21 @@ class Engine:
         if is_playing(await self._spotify_main.status()):
             with contextlib.suppress(httpx.HTTPError):
                 await self._spotify_main.command("pause")
+        if previous is not None and previous != zone["id"]:
+            await self._end_zone(previous)
         self.active_zone = zone["id"]
-        members = [m for m in zone["members"] if self._room_on(m)]
+        if has_sonos(zone):
+            # Start reading the zone's pipe first: its Spotify device waits for it.
+            relay = self._relays.get(zone["id"])
+            if relay is None:
+                relay = ZoneRelay(
+                    str(self._zone_fifo(zone)),
+                    str(self.settings.run_dir / "spotify.fifo"),
+                    zone.get("delay_ms", 0) / 1000,
+                )
+                self._relays[zone["id"]] = relay
+            relay.start()
+        members = [m for m in player_members(zone) if self._room_on(m)]
         if self.id in members:
             members.remove(self.id)
         members.insert(0, self.id)
@@ -2118,19 +2168,55 @@ class Engine:
             await self.set_members(self.id, members, lead=True)
         except (EngineError, httpx.HTTPError) as exc:
             logger.warning("zone %s: grouping failed: %s", zone["name"], exc)
+        await self._zone_sonos(zone)
         self.kick()
 
-    def create_zone(self, name: str, members: list[str]) -> dict[str, Any]:
+    async def _zone_sonos(self, zone: dict[str, Any]) -> None:
+        """Play the zone's live stream on its Sonos speakers (one Sonos group)."""
+
+        speakers = [sid for sid in sonos_members(zone) if self.sonos.get(sid) is not None]
+        if not speakers:
+            return
+        first, *others = speakers
+        url = self.zone_stream_url(zone["id"])
         try:
-            zone = self.zones.create(name, members, self._zone_rooms())
+            with contextlib.suppress(SonosError):
+                await self.sonos.leave(first)
+            await self.sonos.play_stream(first, url, zone["name"])
+            for sid in others:
+                await self.sonos.join(sid, first)
+            logger.info("zone %s: Sonos %s playing %s", zone["name"], ", ".join(speakers), url)
+        except (SonosError, httpx.HTTPError) as exc:
+            logger.warning("zone %s: Sonos did not start: %s", zone["name"], exc)
+
+    async def _end_zone(self, zid: str) -> None:
+        if self.active_zone == zid:
+            self.active_zone = None
+        relay = self._relays.pop(zid, None)
+        if relay is not None:
+            await relay.stop()
+            zone = self.zones.get(zid)
+            for sid in sonos_members(zone) if zone else []:
+                if self.sonos.get(sid) is None:
+                    continue
+                with contextlib.suppress(SonosError, httpx.HTTPError):
+                    await self.sonos.control(sid, "stop")
+
+    def create_zone(
+        self, name: str, members: list[str], delay_ms: int | None = None
+    ) -> dict[str, Any]:
+        try:
+            zone = self.zones.create(name, members, self._zone_rooms(), delay_ms)
         except ZoneError as exc:
             raise EngineError(400, str(exc)) from exc
         self.kick()
         return zone
 
-    def update_zone(self, zid: str, name: str, members: list[str]) -> dict[str, Any]:
+    def update_zone(
+        self, zid: str, name: str, members: list[str], delay_ms: int | None = None
+    ) -> dict[str, Any]:
         try:
-            zone = self.zones.update(zid, name, members, self._zone_rooms())
+            zone = self.zones.update(zid, name, members, self._zone_rooms(), delay_ms)
         except ZoneError as exc:
             raise EngineError(400, str(exc)) from exc
         except KeyError as exc:

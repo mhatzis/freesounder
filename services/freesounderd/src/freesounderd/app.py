@@ -13,7 +13,13 @@ from typing import Any
 import httpx
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import (
+    FileResponse,
+    JSONResponse,
+    RedirectResponse,
+    Response,
+    StreamingResponse,
+)
 from starlette.websockets import WebSocketDisconnect
 
 from freesounderd import __version__, peers
@@ -57,6 +63,7 @@ from freesounderd.podcasts import PodcastError
 from freesounderd.sonos import SonosError, is_sonos
 from freesounderd.ssh import SshHelperError, ssh_set, ssh_status
 from freesounderd.store import Store, detected_hat, hostname
+from freesounderd.zone_relay import mp3_stream
 
 logger = logging.getLogger(__name__)
 BT_STATUS_WAIT = 6.0  # s: GET /bluetooth always answers well inside the app timeout
@@ -352,11 +359,28 @@ def create_app(
 
     @app.post("/api/v2/zones")
     async def create_zone(body: ZoneBody) -> dict[str, Any]:
-        return engine.create_zone(body.name, body.members)
+        return engine.create_zone(body.name, body.members, body.delay_ms)
 
     @app.put("/api/v2/zones/{zid}")
     async def update_zone(zid: str, body: ZoneBody) -> dict[str, Any]:
-        return engine.update_zone(zid, body.name, body.members)
+        return engine.update_zone(zid, body.name, body.members, body.delay_ms)
+
+    @app.get("/api/v2/zones/{zid}/stream.mp3")
+    async def zone_stream(zid: str) -> StreamingResponse:
+        """The zone's live audio for its Sonos speakers (0.6.23)."""
+
+        relay = engine._relays.get(zid)
+        if relay is None or not relay.running:
+            raise HTTPException(status_code=404, detail="That zone is not playing here.")
+        zone = engine.zones.get(zid) or {}
+        return StreamingResponse(
+            mp3_stream(relay, settings.ffmpeg_bin),
+            media_type="audio/mpeg",
+            headers={
+                "icy-name": str(zone.get("name") or "FreeSounder"),
+                "Cache-Control": "no-cache",
+            },
+        )
 
     @app.delete("/api/v2/zones/{zid}")
     async def delete_zone(zid: str) -> dict[str, Any]:

@@ -8,6 +8,7 @@ class Zone {
     required this.memberIds,
     this.hostId,
     this.active = false,
+    this.delayMs,
   });
 
   factory Zone.fromJson(Map<String, dynamic> json) => Zone(
@@ -16,6 +17,7 @@ class Zone {
         memberIds: [for (final m in (json['members'] as List<dynamic>? ?? const [])) m as String],
         hostId: json['host_id'] as String?,
         active: json['active'] as bool? ?? false,
+        delayMs: (json['delay_ms'] as num?)?.toInt(),
       );
 
   final String id;
@@ -27,4 +29,8 @@ class Zone {
 
   /// Someone is playing to this zone in Spotify right now.
   final bool active;
+
+  /// Zones with Sonos speakers (0.6.23): how much later the FreeSounder rooms
+  /// play, so they line up with the Sonos.
+  final int? delayMs;
 }
