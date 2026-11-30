@@ -73,6 +73,13 @@ jobs:
         with:
           category: integration
           ignore: brands topics description
+  image-deps:
+    name: image downloads (pinned debs still there)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch and verify the image's third-party packages
+        run: images/player/deps/fetch.sh
 
   flutter:
     name: flutter (analyze + test + web)
