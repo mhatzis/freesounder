@@ -222,8 +222,19 @@ async def collect(state: Path = STATE) -> dict[str, Any]:
 
 
 BT_LOG_RE = re.compile(
-    r"bluetooth|bluez|hci|rfkill|Started|Main process exited|Traceback|Failed|Killed|oom", re.I
+    r"bluetooth|bluez|hci|rfkill|Started|Main process exited|Traceback|Failed|Killed|oom"
+    r"|speaker key",
+    re.I,
 )
+# The app's own requests (".../bluetooth HTTP/1.1" 200 OK) matched the filter
+# and pushed everything after the Bluetooth part off the end (0.6.26).
+ACCESS_LOG_RE = re.compile(r'"(GET|POST|PUT|DELETE) /\S* HTTP/1\.[01]" \d{3}')
+
+
+def bt_log_lines(daemon: str) -> list[str]:
+    return [
+        ln for ln in daemon.splitlines() if BT_LOG_RE.search(ln) and not ACCESS_LOG_RE.search(ln)
+    ][-30:]
 
 
 def _bt_adapters(root: Path = Path("/sys/class/bluetooth")) -> list[str]:
@@ -261,8 +272,7 @@ async def bluetooth_info() -> dict[str, Any]:
         .splitlines(),
         "bt_bluetoothd": (await _run("systemctl", "is-active", "bluetooth.service")).strip(),
         "daemon_starts_this_boot": daemon.count("Started freesounderd"),
-        "bt_log": [ln for ln in daemon.splitlines() if BT_LOG_RE.search(ln)][-30:]
-        + bt_units.splitlines()[-15:],
+        "bt_log": bt_log_lines(daemon) + bt_units.splitlines()[-15:],
     }
 
 

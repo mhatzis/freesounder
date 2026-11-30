@@ -851,6 +851,9 @@ String formatDiagnostics(Map<String, dynamic> d) {
           '${d['cpu_mode'] != null && d['cpu_mode'] != 'auto' ? ', mode ${d['cpu_mode']}' : ''})',
     if (topLine(d['top_processes']).isNotEmpty) 'Top processes: ${topLine(d['top_processes'])}',
     if (d['boots_in_journal'] != null) 'Boots in journal: ${d['boots_in_journal']}',
+    // 0.6.26: near the top, so a long Bluetooth log never hides them.
+    if (lines(d['sonos_log']).isNotEmpty) ...['', ...lines(d['sonos_log'])],
+    if (lines(d['zones_log']).isNotEmpty) ...['', ...lines(d['zones_log'])],
     if (history.isNotEmpty) ...['', 'Power flag history:', ...history.map(hist)],
     if (lines(d['power_log']).isNotEmpty) ...['', 'Power & button log:', ...lines(d['power_log'])],
     if (d.containsKey('bt_adapters')) ...[
@@ -860,8 +863,6 @@ String formatDiagnostics(Map<String, dynamic> d) {
       ...lines(d['bt_rfkill']).map((l) => 'rfkill: $l'),
       ...lines(d['bt_log']),
     ],
-    if (lines(d['zones_log']).isNotEmpty) ...['', ...lines(d['zones_log'])],
-    if (lines(d['sonos_log']).isNotEmpty) ...['', ...lines(d['sonos_log'])],
     if (lines(d['previous_boot_errors']).isNotEmpty) ...[
       '',
       'Previous boot warnings/errors:',
