@@ -218,6 +218,8 @@ class Lan:
         self.snapservers: dict[str, FakeSnapserver] = {}
         self.spotify: dict[str, dict[str, Any] | None] = {}
         self.spotify_calls: list[tuple[str, str, Any]] = []
+        # Pause/resume change the fake device's status (zone tests).
+        self.spotify_follows = False
         self.itunes: list[dict[str, Any]] = []
         self.feeds: dict[str, bytes] = {}
         self.down: set[str] = set()
@@ -239,16 +241,20 @@ class Lan:
                 return httpx.Response(200, json={"results": self.itunes})
             if host in self.feeds:
                 return httpx.Response(200, content=self.feeds[host])
-            if port == 3678:
+            if port == 3678 or (port is not None and 3700 <= port < 3800):
                 import json
 
-                status = self.spotify.get(host)
+                # Zone devices (0.6.22) are keyed "ip:port".
+                key = host if port == 3678 else f"{host}:{port}"
+                status = self.spotify.get(key)
                 if request.url.path == "/status":
                     return httpx.Response(200 if status else 204, json=status)
                 body = json.loads(request.content) if request.content else None
-                self.spotify_calls.append((host, request.url.path, body))
+                self.spotify_calls.append((key, request.url.path, body))
                 if not status:
                     return httpx.Response(204)
+                if self.spotify_follows and request.url.path in ("/player/pause", "/player/resume"):
+                    status["paused"] = request.url.path == "/player/pause"
                 if request.url.path == "/context/tracks":
                     uri = request.url.params.get("uri")
                     return httpx.Response(200, json={"uri": uri, "ready": True, "tracks": []})

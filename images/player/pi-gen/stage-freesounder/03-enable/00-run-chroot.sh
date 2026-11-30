@@ -107,6 +107,9 @@ fi
 mkdir -p /var/lib/freesounder/spotify
 chmod 0755 /var/lib/freesounder
 chmod 0700 /var/lib/freesounder/spotify
+# Spotify devices of zones this player hosts (0.6.22); state.json holds logins.
+mkdir -p /var/lib/freesounder/spotify-zones
+chmod 0700 /var/lib/freesounder/spotify-zones
 
 # Drop the pi-gen build-host apt workaround so the shipped image uses normal apt.
 rm -f /etc/apt/apt.conf.d/99-freesounder-build-apt /etc/apt/apt.conf.d/80-freesounder-retries

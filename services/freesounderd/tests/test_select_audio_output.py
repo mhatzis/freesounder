@@ -163,3 +163,17 @@ def test_failed_open_records_the_exact_aplay_error(tmp_path):
     got = _run(tmp_path, PIFI_CARDS, {}, {"FREESOUNDER_PROBE_RESULT": "fail:" + err})
     assert got["check"] == "failed: " + err
     assert "direct" not in got
+
+
+def test_null_sink_uses_the_paced_file_player(tmp_path):
+    """0.6.25: snapclient spun at 100% CPU on ALSA's unclocked null device."""
+
+    got = _run(tmp_path, "--- no soundcards ---\n", {})
+    assert got["pcm"] == "null"
+    env = (tmp_path / "player.env").read_text().strip()
+    assert env == 'SNAPCLIENT_PLAYER="--player file:filename=null"'
+
+
+def test_real_outputs_keep_the_alsa_player(tmp_path):
+    _run(tmp_path, PI5_HDMI_ONLY, {1: "connected", 2: "disconnected"})
+    assert (tmp_path / "player.env").read_text().strip() == "SNAPCLIENT_PLAYER="

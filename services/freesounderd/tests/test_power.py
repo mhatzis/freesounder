@@ -238,3 +238,19 @@ def test_heartbeat_records_cpu_and_logs_top_when_hot(
     assert "HOT: CPU 81.0 C" in out and "snapclient 30.0%" in out
     saved = json.loads((tmp_path / "heartbeat.json").read_text())
     assert saved["top"][0]["name"] == "snapclient"
+
+
+def test_bt_log_leaves_out_the_apps_own_requests() -> None:
+    from freesounderd.diagnostics import bt_log_lines
+
+    daemon = "\n".join(
+        [
+            'x fsd[1]: INFO:     192.168.1.27:1 - "GET /api/v2/rooms/r/bluetooth HTTP/1.1" 200 OK',
+            "x freesounderd[1]: INFO freesounderd.bluetooth: bluetooth speaker AA not reachable",
+            "x fsd[1]: INFO freesounderd.speaker_keys: speaker key: SOLSKYDD code=163 -> next",
+        ]
+    )
+    got = bt_log_lines(daemon)
+    assert len(got) == 2
+    assert "HTTP/1.1" not in "".join(got)
+    assert "speaker key" in got[1]
