@@ -52,7 +52,7 @@ class ZoneRelay:
         self.bytes_in = 0
         self.bytes_out = 0
         self.started_at: float | None = None
-        self.warned = False
+        self.last_audio_at: float | None = None
 
     # ------------------------------------------------------------ lifecycle
     def start(self) -> None:
@@ -80,12 +80,11 @@ class ZoneRelay:
     def running(self) -> bool:
         return self._task is not None and not self._task.done()
 
-    def silent_for(self) -> float:
-        """Seconds the relay has run without any audio from the zone's device."""
+    def idle_for(self) -> float:
+        """Seconds since audio last came from the zone's Spotify device."""
 
-        if self.started_at is None or self.bytes_in:
-            return 0.0
-        return time.monotonic() - self.started_at
+        since = self.last_audio_at or self.started_at
+        return 0.0 if since is None else time.monotonic() - since
 
     def set_delay(self, seconds: float) -> None:
         self.delay = max(0.0, min(MAX_DELAY, seconds))
@@ -190,6 +189,7 @@ class ZoneRelay:
                 taken += len(chunk)
                 self.bytes_in += len(chunk)
                 last_audio = now
+                self.last_audio_at = now
                 self._to_listeners(chunk)
             else:
                 # Paused or between tracks: restart the clock on the next audio,

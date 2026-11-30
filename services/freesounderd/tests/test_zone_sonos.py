@@ -131,17 +131,20 @@ async def test_zone_with_sonos_streams_to_it(lan: Lan, make_player) -> None:
     )
     await settle(lan, [a, b])
     assert b.engine._relays[zid].delay == 4.5
-    # Stopped in Spotify: relay and Sonos stop.
-    lan.spotify[f"{b.ip}:{PORT_BASE}"] = None
+    # Stopped in Spotify: the Sonos stops; the relay keeps reading the pipe
+    # (0.6.28: the zone's device must never wait for a reader).
+    lan.spotify[f"{b.ip}:{PORT_BASE}"] = {"stopped": True}
     await settle(lan, [a, b])
-    assert zid not in b.engine._relays
+    assert b.engine.active_zone is None
+    assert b.engine._relays[zid].running
     assert fake.transport[PATIO]["state"] == "STOPPED"
+    await b.engine.stop()
 
 
-async def test_adding_a_sonos_restarts_the_zone_device(lan: Lan, make_player) -> None:
-    """0.6.27: adding a Sonos changed the device's pipe, but only the name
-    was applied live; the device kept writing to snapserver's pipe and the
-    Sonos relay got nothing (Sonos 'playing', no sound)."""
+async def test_adding_a_sonos_keeps_the_same_pipe(lan: Lan, make_player) -> None:
+    """0.6.28: every zone writes into its own pipe read by its relay, so a
+    Sonos joining changes only the relay's delay (no device restart, no
+    device left writing into a pipe nobody reads)."""
 
     a, b = await setup_household(make_player, ("10.0.0.1", "Pi 5"), ("10.0.0.2", "Pi 4"))
     fake = FakeSonos({"10.0.0.50": (PATIO, "Patio")})
@@ -159,27 +162,25 @@ async def test_adding_a_sonos_restarts_the_zone_device(lan: Lan, make_player) ->
     res = await a.client.post("/api/v2/zones", json={"name": "Out back", "members": [b.id, a.id]})
     zid = res.json()["id"]
     await settle(lan, [a, b])
-    unit = f"freesounder-spotify-zone@{zid}.service"
-    assert b.engine.system.active.get(unit)
-    lan.spotify[f"{b.ip}:{PORT_BASE}"] = {}  # the device answers
-    # Renamed only: applied live, no restart.
-    await a.client.put(f"/api/v2/zones/{zid}", json={"name": "Back", "members": [b.id, a.id]})
-    await settle(lan, [a, b])
-    assert ("systemctl", "restart", unit) not in b.engine.system.calls
-    # The Sonos joins: new pipe, so the device must restart.
+    conf_path = b.settings.state_dir / "spotify-zones" / zid / "config.yml"
+    before = conf_path.read_text()
+    assert f"zone-{zid}.fifo" in before
+    assert b.engine._relays[zid].delay == 0.0, "no Sonos: straight through"
     await a.client.put(
-        f"/api/v2/zones/{zid}", json={"name": "Back", "members": [b.id, a.id, f"sonos-{PATIO}"]}
+        f"/api/v2/zones/{zid}", json={"name": "Out back", "members": [b.id, a.id, f"sonos-{PATIO}"]}
     )
     await settle(lan, [a, b])
-    assert ("systemctl", "restart", unit) in b.engine.system.calls
-    conf = (b.settings.state_dir / "spotify-zones" / zid / "config.yml").read_text()
-    assert f"zone-{zid}.fifo" in conf
+    assert conf_path.read_text() == before
+    assert b.engine._relays[zid].delay == 3.0
+    await b.engine.stop()
 
 
-def test_relay_reports_silence() -> None:
+def test_relay_reports_how_long_since_audio() -> None:
+    import time
+
     relay = ZoneRelay("/nonexistent", "/nonexistent", delay=1.0)
-    assert relay.silent_for() == 0.0
-    relay.started_at = 0.0
-    assert relay.silent_for() > 0
-    relay.bytes_in = 10
-    assert relay.silent_for() == 0.0
+    assert relay.idle_for() == 0.0
+    relay.started_at = time.monotonic() - 30
+    assert relay.idle_for() >= 30
+    relay.last_audio_at = time.monotonic()
+    assert relay.idle_for() < 1

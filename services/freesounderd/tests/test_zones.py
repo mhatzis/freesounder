@@ -101,7 +101,7 @@ async def test_playing_to_the_zone_groups_its_rooms(lan: Lan, make_player) -> No
         k == f"{b.ip}:{PORT_BASE}" and path == "/player/pause" for k, path, _ in lan.spotify_calls
     )
     # Stopped in Spotify: the zone is no longer active, the group stays.
-    lan.spotify[f"{b.ip}:{PORT_BASE}"] = None
+    lan.spotify[f"{b.ip}:{PORT_BASE}"] = {"stopped": True}
     await settle(lan, [a, b, c])
     assert b.engine.active_zone is None
     assert c.engine.leader_id == b.id
@@ -182,3 +182,95 @@ async def _snapserver_restarted(p) -> bool:
 
 async def _noop() -> None:
     return None
+
+
+async def test_a_zone_pipe_has_a_reader_before_anyone_plays(lan: Lan, make_player) -> None:
+    """0.6.28: go-librespot waits for a reader on its pipe and answers no
+    status meanwhile. The relay opened only once the zone played, so the zone
+    was never seen playing and nothing ever played (zones with Sonos, and any
+    zone whose host was not leading)."""
+
+    import errno
+    import os
+
+    a, b, c = await three(lan, make_player)
+    res = await a.client.post("/api/v2/zones", json={"name": "Downstairs", "members": [c.id, b.id]})
+    zid = res.json()["id"]
+    await settle(lan, [a, b, c])
+    pipe = c.settings.run_dir / f"zone-{zid}.fifo"
+    conf = (c.settings.state_dir / "spotify-zones" / zid / "config.yml").read_text()
+    assert str(pipe) in conf
+    await asyncio.sleep(0.05)  # the relay's first read opens the pipe
+    try:
+        fd = os.open(pipe, os.O_WRONLY | os.O_NONBLOCK)  # ENXIO if nobody reads
+    except OSError as exc:
+        raise AssertionError(f"no reader on the zone pipe: {errno.errorcode[exc.errno]}") from exc
+    os.close(fd)
+    for p in (a, b, c):
+        await p.engine.stop()
+
+
+async def test_one_slow_status_answer_does_not_end_the_zone(
+    lan: Lan, make_player, monkeypatch
+) -> None:
+    from freesounderd import engine as engine_mod
+
+    a, b, c = await three(lan, make_player)
+    res = await a.client.post("/api/v2/zones", json={"name": "Downstairs", "members": [b.id, c.id]})
+    zid = res.json()["id"]
+    await settle(lan, [a, b, c])
+    dev = f"{b.ip}:{PORT_BASE}"
+    lan.spotify[dev] = dict(SPOTIFY_PLAYING)
+    for _ in range(4):
+        await settle(lan, [a, b, c])
+        if b.engine._zone_task is not None:
+            await b.engine._zone_task
+    assert b.engine.active_zone == zid
+    lan.spotify[dev] = None  # 204: no answer this time
+    await settle(lan, [a, b, c])
+    assert b.engine.active_zone == zid, "a missed answer is not a stop"
+    lan.spotify[dev] = dict(SPOTIFY_PLAYING)
+    await settle(lan, [a, b, c])
+    assert b.engine.active_zone == zid and b.engine._zone_miss_since is None
+    # Gone for good: the zone ends after ZONE_LOST_AFTER.
+    monkeypatch.setattr(engine_mod, "ZONE_LOST_AFTER", 0.0)
+    lan.spotify[dev] = None
+    await settle(lan, [a, b, c])
+    await settle(lan, [a, b, c])
+    assert b.engine.active_zone is None
+    for p in (a, b, c):
+        await p.engine.stop()
+
+
+async def test_silent_spotify_reloads_the_track(lan: Lan, make_player, monkeypatch) -> None:
+    """0.6.28: go-librespot lost its output (pipe broke) and stayed silent
+    while Spotify showed playing; resume did not reopen it. Reloading the
+    track at its position does."""
+
+    from freesounderd import engine as engine_mod
+
+    monkeypatch.setattr(engine_mod, "SILENT_HEAL_AFTER", 0.0)
+    (a,) = await setup_household(make_player, ("10.0.0.1", "Pi 5"))
+    await settle(lan, [a])
+    stream = next(s for s in lan.snapservers[a.ip].streams if s["id"] == "Spotify")
+    stream["status"] = "playing"  # audio flows at first
+    lan.spotify[a.ip] = dict(
+        SPOTIFY_PLAYING,
+        context_uri="spotify:playlist:p1",
+        track={**SPOTIFY_PLAYING["track"], "position": 61000},
+    )
+    await settle(lan, [a])
+    assert a.engine.source == "spotify"
+    assert not [p for _, p, _ in lan.spotify_calls if p == "/player/play"], "flowing: no reload"
+    stream["status"] = "idle"  # output lost: no audio reaches snapserver
+    lan.spotify_calls.clear()
+    await settle(lan, [a], rounds=3)
+    plays = [body for k, path, body in lan.spotify_calls if path == "/player/play"]
+    assert plays == [
+        {"uri": "spotify:playlist:p1", "skip_to_uri": "spotify:track:t1", "position": 61000}
+    ]
+    # Audio flows: nothing more happens.
+    stream["status"] = "playing"
+    lan.spotify_calls.clear()
+    await settle(lan, [a], rounds=3)
+    assert not [p for _, p, _ in lan.spotify_calls if p == "/player/play"]

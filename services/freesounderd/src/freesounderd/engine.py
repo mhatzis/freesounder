@@ -105,6 +105,11 @@ def _without_name(conf: str) -> str:
     return "\n".join(ln for ln in conf.splitlines() if not ln.startswith("device_name:"))
 
 
+ZONE_LOST_AFTER = 15.0  # s without an answer before a playing zone counts as gone
+SILENT_HEAL_AFTER = 8.0  # s of "playing" without audio before the track is reloaded
+HEAL_EVERY = 60.0
+
+
 def restart_would_cut(server_active: bool, source: str, state: str) -> bool:
     """True if restarting snapserver now would stop the music.
 
@@ -283,8 +288,12 @@ class Engine:
         self._zone_ports: dict[str, int] = {}
         self.active_zone: str | None = None
         self._zone_task: asyncio.Task[None] | None = None
-        # Zones with Sonos speakers (0.6.23): zone id -> delay relay.
+        # Every hosted zone's pipe is read by a relay (0.6.28): zone id -> relay.
         self._relays: dict[str, ZoneRelay] = {}
+        self._zone_miss_since: float | None = None
+        self._zone_started_at = 0.0
+        self._silent_since: float | None = None
+        self._healed_at = -1e9
         # Sonos speakers on the LAN as rooms (0.6.20).
         self.sonos = SonosManager(self.http, watching=lambda: bool(self._listeners))
         self.speaker_keys = SpeakerKeys(self.speaker_key)
@@ -752,6 +761,8 @@ class Engine:
         return 0
 
     async def stop(self) -> None:
+        for relay in list(self._relays.values()):
+            await relay.stop()
         await self.sonos.stop()
         await self.speaker_keys.stop()
         if self.bt is not None:
@@ -805,6 +816,7 @@ class Engine:
             await self._apply_volume()
         if self.ready:
             await self._zone_rules()
+        await self._spotify_watchdog()
         await self._library_rules()
         pending, self._pending_group_volume = self._pending_group_volume, None
         if pending is not None:
@@ -2061,12 +2073,23 @@ class Engine:
         return {r["id"] for r in self.rooms() if not r.get("is_group")}
 
     def _zone_fifo(self, zone: dict[str, Any]) -> Path:
-        """Where the zone's Spotify device writes: snapserver's pipe, or the
-        relay's own pipe for a zone with Sonos speakers."""
+        """Where the zone's Spotify device writes: its own pipe, always read by
+        the zone's relay (0.6.28).
 
-        if has_sonos(zone):
-            return self.settings.run_dir / f"zone-{zone['id']}.fifo"
-        return self.settings.run_dir / "spotify.fifo"
+        Before, a zone without Sonos wrote straight into snapserver's pipe and
+        a zone with Sonos into a pipe the relay opened only once the zone
+        played. go-librespot (waiting for a reader) then blocked its whole
+        API, so "playing" was never seen, the relay never opened and the zone
+        never started: nothing played. The relay now reads from the moment
+        the zone is hosted, passes the audio on to snapserver (after the
+        Sonos delay, else at once) and survives snapserver restarts.
+        """
+
+        return self.settings.run_dir / f"zone-{zone['id']}.fifo"
+
+    @staticmethod
+    def _zone_delay(zone: dict[str, Any]) -> float:
+        return zone.get("delay_ms", 0) / 1000 if has_sonos(zone) else 0.0
 
     def zone_stream_url(self, zid: str) -> str:
         ip = self.settings.advertise_ip or local_ip()
@@ -2083,10 +2106,17 @@ class Engine:
         for zone in hosted:
             zid, port = zone["id"], ports[zone["id"]]
             zone_fifo = self._zone_fifo(zone)
-            if zone_fifo != fifo and not zone_fifo.exists():
+            if not zone_fifo.exists():
                 with contextlib.suppress(OSError):
                     zone_fifo.parent.mkdir(parents=True, exist_ok=True)
                     os.mkfifo(zone_fifo)
+            # The reader comes first: the zone's device must never wait for one.
+            relay = self._relays.get(zid)
+            if relay is None:
+                relay = ZoneRelay(str(zone_fifo), str(fifo), self._zone_delay(zone))
+                self._relays[zid] = relay
+            relay.set_delay(self._zone_delay(zone))
+            relay.start()
             conf = render_config(
                 device_name=zone["name"], fifo=str(zone_fifo), api_port=port, wait_for_reader=True
             )
@@ -2123,15 +2153,19 @@ class Engine:
         stale = set(self._zone_clients) - keep
         with contextlib.suppress(OSError):
             stale |= {d.name for d in base.iterdir() if d.is_dir()} - keep
+        stale |= set(self._relays) - keep
         for zid in stale:
+            if self.active_zone == zid:
+                await self._end_zone(zid)
+            relay = self._relays.pop(zid, None)
+            if relay is not None:
+                await relay.stop()
             await self.system.ensure_stopped(zone_unit(zid))
             self._zone_clients.pop(zid, None)
             self._zone_ports.pop(zid, None)
             shutil.rmtree(base / zid, ignore_errors=True)
             with contextlib.suppress(OSError):
                 (self.settings.run_dir / f"zone-{zid}.fifo").unlink()
-            if self.active_zone == zid:
-                await self._end_zone(zid)
         await self._zone_playback(hosted)
 
     async def _zone_playback(self, hosted: list[dict[str, Any]]) -> None:
@@ -2140,6 +2174,18 @@ class Engine:
         if self.active_zone is not None:
             client = self._zone_clients.get(self.active_zone)
             status = await client.status() if client else None
+            if status is None and client is not None:
+                # No answer (busy, restarting): not the same as stopped. One
+                # slow answer used to end the zone and silence the group.
+                now = time.monotonic()
+                if self._zone_miss_since is None:
+                    self._zone_miss_since = now
+                if now - self._zone_miss_since < ZONE_LOST_AFTER:
+                    return
+                logger.info("zone %s: its Spotify device stopped answering", self.active_zone)
+                await self._end_zone(self.active_zone)
+                return
+            self._zone_miss_since = None
             if not (is_playing(status) or is_paused(status)):
                 logger.info("zone %s: stopped", self.active_zone)
                 await self._end_zone(self.active_zone)
@@ -2153,17 +2199,7 @@ class Engine:
                 await self._end_zone(self.active_zone)
                 return
             else:
-                zone = next((z for z in hosted if z["id"] == self.active_zone), None)
-                relay = self._relays.get(self.active_zone)
-                if zone is not None and relay is not None:
-                    relay.set_delay(zone.get("delay_ms", 0) / 1000)
-                    if is_playing(status) and relay.silent_for() > 8 and not relay.warned:
-                        relay.warned = True
-                        logger.warning(
-                            "zone %s: Spotify says playing but no audio reached the Sonos "
-                            "relay after 8 s (the zone's Spotify device writes elsewhere?)",
-                            zone["name"],
-                        )
+                return  # playing or paused: carry on
         for zone in hosted:
             if zone["id"] == self.active_zone:
                 continue
@@ -2185,17 +2221,8 @@ class Engine:
         if previous is not None and previous != zone["id"]:
             await self._end_zone(previous)
         self.active_zone = zone["id"]
-        if has_sonos(zone):
-            # Start reading the zone's pipe first: its Spotify device waits for it.
-            relay = self._relays.get(zone["id"])
-            if relay is None:
-                relay = ZoneRelay(
-                    str(self._zone_fifo(zone)),
-                    str(self.settings.run_dir / "spotify.fifo"),
-                    zone.get("delay_ms", 0) / 1000,
-                )
-                self._relays[zone["id"]] = relay
-            relay.start()
+        self._zone_miss_since = None
+        self._zone_started_at = time.monotonic()
         members = [m for m in player_members(zone) if self._room_on(m)]
         if self.id in members:
             members.remove(self.id)
@@ -2221,6 +2248,10 @@ class Engine:
         try:
             with contextlib.suppress(SonosError):
                 await self.sonos.leave(first)
+            # Re-read who leads: playing to the cached coordinator sent the
+            # stream to the Sonos group the speaker had just left (0.6.28).
+            with contextlib.suppress(SonosError, httpx.HTTPError):
+                await self.sonos.refresh()
             await self.sonos.play_stream(first, url, zone["name"])
             for sid in others:
                 await self.sonos.join(sid, first)
@@ -2229,17 +2260,65 @@ class Engine:
             logger.warning("zone %s: Sonos did not start: %s", zone["name"], exc)
 
     async def _end_zone(self, zid: str) -> None:
+        """The zone stopped playing. Its relay keeps reading (the device may
+        play again at any time); its Sonos speakers stop."""
+
         if self.active_zone == zid:
             self.active_zone = None
-        relay = self._relays.pop(zid, None)
-        if relay is not None:
-            await relay.stop()
-            zone = self.zones.get(zid)
-            for sid in sonos_members(zone) if zone else []:
-                if self.sonos.get(sid) is None:
-                    continue
-                with contextlib.suppress(SonosError, httpx.HTTPError):
-                    await self.sonos.control(sid, "stop")
+        self._zone_miss_since = None
+        zone = self.zones.get(zid)
+        for sid in sonos_members(zone) if zone else []:
+            if self.sonos.get(sid) is None:
+                continue
+            with contextlib.suppress(SonosError, httpx.HTTPError):
+                await self.sonos.control(sid, "stop")
+
+    async def _spotify_watchdog(self) -> None:
+        """Spotify says playing, but no audio arrives: reload the track (0.6.28).
+
+        go-librespot drops its output when its pipe breaks and does not open
+        it again on resume, only when a track loads; Spotify keeps showing
+        "playing" over silence and pressing play does not help.
+        """
+
+        status = self._spotify_status
+        if not self.is_leader or self.source != "spotify" or not is_playing(status):
+            self._silent_since = None
+            return
+        if self.active_zone is not None:
+            relay = self._relays.get(self.active_zone)
+            flowing = relay is not None and relay.idle_for() < 3
+        else:
+            stream = stream_status(self._server_status, "Spotify") or {}
+            flowing = stream.get("status") == "playing"
+        now = time.monotonic()
+        if flowing:
+            self._silent_since = None
+            return
+        if self._silent_since is None:
+            self._silent_since = now
+            return
+        if now - self._silent_since < SILENT_HEAL_AFTER or now - self._healed_at < HEAL_EVERY:
+            return
+        assert status is not None
+        track = status.get("track") or {}
+        uri = track.get("uri")
+        if not uri:
+            return
+        self._healed_at, self._silent_since = now, None
+        pos = track.get("position")
+        logger.warning(
+            "Spotify says playing but no audio for %.0f s; reloading the track to reopen "
+            "its output",
+            SILENT_HEAL_AFTER,
+        )
+        ok, msg = await self.spotify.play(
+            status.get("context_uri") or uri,
+            skip_to_uri=uri,
+            position_ms=int(pos) if isinstance(pos, int | float) else None,
+        )
+        if not ok:
+            logger.warning("Spotify reload failed: %s", msg)
 
     def zone_diagnostics(self) -> list[str]:
         """Lines for Diagnostics (0.6.24): zones this player shows in Spotify."""
@@ -2254,8 +2333,10 @@ class Engine:
             relay = self._relays.get(zone["id"])
             if relay is not None:
                 line += (
-                    f"; Sonos relay {relay.delay:.1f} s, "
-                    f"in {relay.bytes_in // 1024} KiB, to rooms {relay.bytes_out // 1024} KiB"
+                    f"; relay {'running' if relay.running else 'STOPPED'}, "
+                    f"delay {relay.delay:.1f} s, in {relay.bytes_in // 1024} KiB, "
+                    f"to rooms {relay.bytes_out // 1024} KiB, "
+                    f"last audio {relay.idle_for():.0f} s ago"
                 )
             out.append(line)
         return out

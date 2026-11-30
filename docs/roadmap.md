@@ -99,6 +99,20 @@ is still to do), 3, 4, 5, 6, 7, 9, 10, 11. Moved to 0.6.20: 8.
   with a hint (refused = connected elsewhere or forgotten; timed out = off
   or out of range). Still tries every 10 s.
 
+## 0.6.28 (zone review)
+
+- **Zone never started** (zones with Sonos, and any zone whose first room
+  was not leading): go-librespot waits for a reader on its pipe and answers
+  no status meanwhile; the relay opened only once the zone was seen playing.
+  Every zone now has its own pipe, read by its relay from the moment the
+  zone is hosted (no delay without Sonos). The relay also survives
+  snapserver restarts.
+- One slow status answer no longer ends a playing zone (15 s grace).
+- Sonos: the leader is re-read after the speaker leaves its Sonos group, so
+  the stream goes to the zone's speaker, not its old group.
+- Spotify playing but silent (output lost, resume does not reopen it): after
+  8 s the track is reloaded at its position. Rooms and zones.
+
 ## Next (0.7.x)
 
 - **OTA updates** (from the `feat/ota` branch). Needed before licensing.
