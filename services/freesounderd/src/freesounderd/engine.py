@@ -328,6 +328,22 @@ class Engine:
         self.airplay_version = settings.airplay_version or int(features.get("airplay", 0) or 0)
 
     # ------------------------------------------------------------------ records
+    def _restart_state(self) -> str:
+        """Play state for the snapserver-restart guard.
+
+        A zone that was just picked in Spotify counts as playing from the first
+        moment (0.6.24): it groups its rooms at once, the group's new name
+        renamed the AirPlay receiver and restarted snapserver before the
+        source was even read, and go-librespot lost its pipe (silent, while
+        Spotify showed it playing).
+        """
+
+        if self.active_zone is not None:
+            return "playing"
+        if self._zone_task is not None and not self._zone_task.done():
+            return "playing"
+        return self.play_state()
+
     @property
     def spotify(self) -> LibrespotClient:
         if self.active_zone is not None:
@@ -992,7 +1008,7 @@ class Engine:
             # ffmpeg and mpd write into, and go-librespot then drops its
             # output while Spotify still shows "playing" (0.6.21).
             if current != conf and not restart_would_cut(
-                server_active, self.source, self.play_state()
+                server_active, self.source, self._restart_state()
             ):
                 self.system.write_if_changed(self.settings.snapserver_conf, conf)
                 if server_active:
@@ -2201,6 +2217,25 @@ class Engine:
                     continue
                 with contextlib.suppress(SonosError, httpx.HTTPError):
                     await self.sonos.control(sid, "stop")
+
+    def zone_diagnostics(self) -> list[str]:
+        """Lines for Diagnostics (0.6.24): zones this player shows in Spotify."""
+
+        out = []
+        for zone in self.zones.list():
+            if host_for(zone, self._room_on) != self.id:
+                continue
+            port = self._zone_ports.get(zone["id"])
+            state = "playing" if self.active_zone == zone["id"] else "ready"
+            line = f"Zone {zone['name']}: shown in Spotify from here (port {port}), {state}"
+            relay = self._relays.get(zone["id"])
+            if relay is not None:
+                line += (
+                    f"; Sonos relay {relay.delay:.1f} s, "
+                    f"in {relay.bytes_in // 1024} KiB, to rooms {relay.bytes_out // 1024} KiB"
+                )
+            out.append(line)
+        return out
 
     def create_zone(
         self, name: str, members: list[str], delay_ms: int | None = None

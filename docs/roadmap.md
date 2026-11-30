@@ -79,6 +79,15 @@ is still to do), 3, 4, 5, 6, 7, 9, 10, 11. Moved to 0.6.20: 8.
   zones with a Sonos are delayed; pause/skip take that long in their
   FreeSounder rooms. A zone needs at least one FreeSounder room.
 
+## 0.6.24
+
+- **Zone was silent when picked in Spotify** (fixed): the zone grouped its
+  rooms at once; the new group name restarted snapserver before the music
+  was read as playing, and go-librespot lost its pipe (Spotify showed it
+  playing). A zone that is starting or playing now holds back the restart.
+- Diagnostics: what the Sonos search found (and a hint when nothing
+  answered), and the zones a player shows in Spotify.
+
 ## Next (0.7.x)
 
 - **OTA updates** (from the `feat/ota` branch). Needed before licensing.

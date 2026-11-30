@@ -860,6 +860,8 @@ String formatDiagnostics(Map<String, dynamic> d) {
       ...lines(d['bt_rfkill']).map((l) => 'rfkill: $l'),
       ...lines(d['bt_log']),
     ],
+    if (lines(d['zones_log']).isNotEmpty) ...['', ...lines(d['zones_log'])],
+    if (lines(d['sonos_log']).isNotEmpty) ...['', ...lines(d['sonos_log'])],
     if (lines(d['previous_boot_errors']).isNotEmpty) ...[
       '',
       'Previous boot warnings/errors:',

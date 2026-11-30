@@ -128,3 +128,20 @@ def test_time_parsing(hms, secs) -> None:
     from freesounderd.sonos import _secs
 
     assert _secs(hms) == secs
+
+
+async def test_sonos_diagnostics_say_what_the_search_found(lan: Lan, make_player) -> None:
+    a, _fake, mgr = await _with_sonos(lan, make_player)
+    text = "\n".join(mgr.diagnostics())
+    assert "found 10.0.0.50" in text
+    assert "Sonos Kitchen at 10.0.0.50: ok" in text
+
+    async def nothing() -> set[str]:
+        return set()
+
+    empty = SonosManager(httpx.AsyncClient(), discover=nothing)
+    assert empty.diagnostics() == ["Sonos search: not run yet"]
+    await empty.refresh(force=True)
+    lines = empty.diagnostics()
+    assert "found nothing" in lines[0]
+    assert any("client isolation" in line for line in lines)

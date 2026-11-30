@@ -236,6 +236,10 @@ class SonosManager:
         self.speakers: dict[str, dict[str, Any]] = {}  # uid -> speaker
         self.groups: dict[str, list[str]] = {}  # coordinator uid -> member uids
         self._discovered_at = -1e9
+        # For Diagnostics (0.6.24): what the last search found.
+        self.last_search: float | None = None
+        self.last_found: set[str] = set()
+        self.last_error: str | None = None
         self._polled_at = -1e9
         self._task: asyncio.Task[None] | None = None
         self.on_change: Callable[[], None] | None = None
@@ -267,8 +271,14 @@ class SonosManager:
         now = self.clock()
         if force or now - self._discovered_at >= DISCOVER_EVERY:
             self._discovered_at = now
-            with contextlib.suppress(Exception):
-                self.known_ips |= await self.discover()
+            try:
+                self.last_found = await self.discover()
+                self.last_error = None
+            except Exception as exc:  # noqa: BLE001 - shown in Diagnostics
+                self.last_found = set()
+                self.last_error = str(exc) or type(exc).__name__
+            self.last_search = time.time()
+            self.known_ips |= self.last_found
         if not self.known_ips and not self.speakers:
             return
         await self._read_topology()
@@ -383,6 +393,29 @@ class SonosManager:
             with contextlib.suppress(asyncio.CancelledError):
                 await self._task
             self._task = None
+
+    def diagnostics(self) -> list[str]:
+        """Lines for the room's Diagnostics (0.6.24)."""
+
+        if self.last_search is None:
+            out = ["Sonos search: not run yet"]
+        else:
+            ago = max(0, int(time.time() - self.last_search))
+            found = ", ".join(sorted(self.last_found)) or "nothing"
+            out = [
+                f"Sonos search (SSDP, every {int(DISCOVER_EVERY)} s): {ago} s ago, found {found}"
+            ]
+            if self.last_error:
+                out.append(f"Sonos search error: {self.last_error}")
+            if not self.last_found and not self.speakers:
+                out.append(
+                    "No Sonos answered. Sonos and this player must be on the same network "
+                    "with multicast and client-to-client traffic allowed (no client isolation)."
+                )
+        for sp in sorted(self.speakers.values(), key=lambda s: str(s.get("name"))):
+            state = "ok" if sp.get("available") else "not reachable"
+            out.append(f"Sonos {sp.get('name', '?')} at {sp.get('ip', '?')}: {state}")
+        return out
 
     # -------------------------------------------------------------- views
     def _coord_of(self, uid: str) -> str:

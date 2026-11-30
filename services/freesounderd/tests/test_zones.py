@@ -135,3 +135,50 @@ async def test_deleted_zone_stops_its_device(lan: Lan, make_player) -> None:
     await settle(lan, [a, b, c])
     assert ("systemctl", "stop", f"freesounder-spotify-zone@{zid}.service") in b.engine.system.calls
     assert not (b.settings.state_dir / "spotify-zones" / zid).exists()
+
+
+async def test_picking_a_zone_does_not_restart_snapserver(lan: Lan, make_player) -> None:
+    """0.6.24: grouping for a zone renamed the group and restarted snapserver
+    before the music was read as playing; the zone's Spotify went silent."""
+
+    a, b, c = await three(lan, make_player)
+    res = await a.client.post("/api/v2/zones", json={"name": "Downstairs", "members": [b.id, c.id]})
+    zid = res.json()["id"]
+    await settle(lan, [a, b, c])
+    assert b.engine._restart_state() == "idle"
+    lan.spotify[f"{b.ip}:{PORT_BASE}"] = dict(SPOTIFY_PLAYING)
+    await b.engine._zone_rules()  # picked in Spotify: grouping starts
+    assert b.engine._zone_task is not None and not b.engine._zone_task.done()
+    assert b.engine._restart_state() == "playing", "guarded from the very first moment"
+    await b.engine._zone_task
+    assert b.engine.active_zone == zid
+    assert b.engine._restart_state() == "playing"
+    # The tick after the grouping (new group name -> new snapserver.conf)
+    # must leave a running snapserver alone while the zone plays...
+    assert await _snapserver_restarted(b) is False
+    # ...and rename it once the zone has stopped.
+    b.engine.active_zone = None
+    b.engine.source = "none"
+    lan.spotify[f"{b.ip}:{PORT_BASE}"] = None
+    assert await _snapserver_restarted(b) is True
+
+
+async def _snapserver_restarted(p) -> bool:
+    eng = p.engine
+    eng.settings.snapserver_conf.write_text("# old name\n")
+    eng.system.active["snapserver.service"] = True
+    eng.settings.manage_system = True
+    eng._refresh_net = _noop  # type: ignore[method-assign]
+    before = len(eng.system.calls)
+    try:
+        async with eng._lock:
+            await eng._lead()
+    except Exception:  # noqa: BLE001 - later system steps are not faked here
+        pass
+    finally:
+        eng.settings.manage_system = False
+    return ("systemctl", "restart", "snapserver.service") in eng.system.calls[before:]
+
+
+async def _noop() -> None:
+    return None

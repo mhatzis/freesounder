@@ -737,6 +737,8 @@ def create_app(
 
         data = await diagnostics.collect()
         data["version"] = __version__
+        data["sonos_log"] = engine.sonos.diagnostics()
+        data["zones_log"] = engine.zone_diagnostics()
         return data
 
     # -------------------------------------------------------------- settings
