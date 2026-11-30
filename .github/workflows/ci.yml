@@ -54,6 +54,33 @@ jobs:
       - name: Pytest
         run: uv run pytest
 
+  home-assistant:
+    name: Home Assistant integration (pytest + hassfest + HACS)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install the Home Assistant test harness
+        run: pip install -q pytest-homeassistant-custom-component
+      - name: Pytest
+        run: python -m pytest -c tests_ha/pytest.ini --rootdir . tests_ha
+      - name: Hassfest
+        uses: home-assistant/actions/hassfest@master
+      - name: HACS validation
+        uses: hacs/action@main
+        with:
+          category: integration
+          ignore: brands topics description
+  image-deps:
+    name: image downloads (pinned debs still there)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch and verify the image's third-party packages
+        run: images/player/deps/fetch.sh
+
   flutter:
     name: flutter (analyze + test + web)
     runs-on: ubuntu-latest
