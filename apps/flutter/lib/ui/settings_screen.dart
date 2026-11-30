@@ -10,6 +10,7 @@ import '../spotify/ui/spotify_screen.dart';
 import '../state/playback_store.dart';
 import 'add_player_sheet.dart';
 import 'radio_screen.dart';
+import 'zones_screen.dart';
 
 /// Household connection: discovered systems, manual address, demo switch.
 class SettingsScreen extends ConsumerStatefulWidget {
@@ -222,6 +223,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 onTap: () => showSpotifyScreen(context),
               );
             },
+          ),
+          ListTile(
+            key: const Key('zones-tile'),
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.speaker_group_outlined),
+            title: const Text('Zones'),
+            subtitle: const Text('Rooms that show in Spotify as one speaker and group by themselves'),
+            onTap: () => showZonesScreen(context),
           ),
           const ListTile(
             key: Key('streaming-hint-tile'),

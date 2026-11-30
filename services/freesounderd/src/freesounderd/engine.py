@@ -14,6 +14,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
 import re
 import shutil
 import time
@@ -65,6 +66,9 @@ from freesounderd.system import System
 from freesounderd.upnp import UNIT as UPNP_UNIT
 from freesounderd.upnp import RendererInfo
 from freesounderd.upnp import render_conf as render_upnp_conf
+from freesounderd.zones import ZoneError, Zones, host_for
+from freesounderd.zones import ports as zone_ports
+from freesounderd.zones import unit_name as zone_unit
 
 logger = logging.getLogger(__name__)
 
@@ -257,7 +261,15 @@ class Engine:
         self._airplay_vol_at = 0.0
         self._tone_active = False
         self.snap_local = SnapcastRpc(settings.snapserver_rpc, self.http)
-        self.spotify = LibrespotClient(settings.librespot_api, self.http)
+        # The room's own Spotify device; zone devices (0.6.22) are extra
+        # go-librespot instances on the zone's host. ``self.spotify`` is the
+        # one playing now.
+        self._spotify_main = LibrespotClient(settings.librespot_api, self.http)
+        self.zones = Zones(settings.state_dir)
+        self._zone_clients: dict[str, LibrespotClient] = {}
+        self._zone_ports: dict[str, int] = {}
+        self.active_zone: str | None = None
+        self._zone_task: asyncio.Task[None] | None = None
         # Sonos speakers on the LAN as rooms (0.6.20).
         self.sonos = SonosManager(self.http, watching=lambda: bool(self._listeners))
         self.speaker_keys = SpeakerKeys(self.speaker_key)
@@ -306,6 +318,14 @@ class Engine:
 
     # ------------------------------------------------------------------ records
     @property
+    def spotify(self) -> LibrespotClient:
+        if self.active_zone is not None:
+            client = self._zone_clients.get(self.active_zone)
+            if client is not None:
+                return client
+        return self._spotify_main
+
+    @property
     def ready(self) -> bool:
         return self.store.household() is not None
 
@@ -341,6 +361,8 @@ class Engine:
             "available": True,
             "library": len(self.library.shares()),
             "pod_rev": self.podcasts.rev(),
+            "zones": self.zones.doc(),
+            "zone": self.active_zone,
             "power_warning": power_warning(self.settings.state_dir),
             "known": {
                 pid: [r.get("ip"), int(r.get("port", 8080))]
@@ -750,6 +772,8 @@ class Engine:
             else:
                 await self._follow()
             await self._apply_volume()
+        if self.ready:
+            await self._zone_rules()
         await self._library_rules()
         pending, self._pending_group_volume = self._pending_group_volume, None
         if pending is not None:
@@ -799,6 +823,8 @@ class Engine:
             self.peers[pid] = rec
             if float(rec.get("pod_rev") or 0) > self.podcasts.rev():
                 await self._pull_podcasts(pid, ip, port)
+            if self.zones.adopt(rec.get("zones")):
+                logger.info("zones: took the newer list from %s", rec.get("room", pid))
             self.peer_hints.pop(pid, None)
             try:
                 self.store.remember_peer(pid, ip, port, rec.get("room"))
@@ -965,7 +991,7 @@ class Engine:
                 spot_path = self.settings.spotify_dir / "config.yml"
                 spot_changed = self.system.write_if_changed(spot_path, spotify_conf, 0o600)
                 if spot_changed and await self.system.is_active(SPOTIFY_UNIT):
-                    if not await self.spotify.set_device_name(name):
+                    if not await self._spotify_main.set_device_name(name):
                         await self.system.systemctl("restart", SPOTIFY_UNIT)
                 await self.system.ensure_active(SPOTIFY_UNIT)
             upnp_conf = render_upnp_conf(name=name, cache_dir="/var/cache/upmpdcli")
@@ -1828,10 +1854,13 @@ class Engine:
         self.kick()
         return result
 
-    async def set_members(self, gid: str, members: list[str]) -> dict[str, Any]:
+    async def set_members(
+        self, gid: str, members: list[str], *, lead: bool = False
+    ) -> dict[str, Any]:
         """Make the group exactly [members]. Rooms taken out turn off; if the
         leader itself is taken out, the first listed room that stays takes the
-        group and its music (see _leave_as_leader)."""
+        group and its music (see _leave_as_leader). ``lead``: this group leads
+        even if an added room is playing (a zone just started here)."""
         if is_sonos(gid) or any(is_sonos(m) for m in members):
             await self.sonos.set_members(gid, members)
             return {}
@@ -1852,7 +1881,7 @@ class Engine:
         # joins its music (before, the playing room joined the idle group
         # and went silent).
         mine = self.group_for_room(leader)
-        if not mine or mine.get("state") != "playing":
+        if not lead and (not mine or mine.get("state") != "playing"):
             playing = None
             for rid in members:
                 if rid in current:
@@ -1976,6 +2005,145 @@ class Engine:
         errors = [r for r in results if isinstance(r, BaseException)]
         if errors and len(errors) == len(results):
             raise errors[0]
+
+    # ------------------------------------------------------------------ zones
+    def zone_list(self) -> list[dict[str, Any]]:
+        """Zones with their host and whether they are playing (for the app)."""
+
+        out = []
+        for zone in self.zones.list():
+            host = host_for(zone, self._room_on)
+            playing = False
+            if host == self.id:
+                playing = self.active_zone == zone["id"]
+            elif host is not None:
+                playing = (self.peers.get(host) or {}).get("zone") == zone["id"]
+            out.append({**zone, "host_id": host, "active": playing})
+        return out
+
+    def _room_on(self, rid: str) -> bool:
+        return rid == self.id or self.peer_alive(rid)
+
+    def _zone_rooms(self) -> set[str]:
+        return {r["id"] for r in self.rooms() if not is_sonos(r["id"]) and not r.get("is_group")}
+
+    async def _zone_rules(self) -> None:
+        """Run a Spotify device for each zone this player hosts, and group
+        the zone's rooms when one of them starts playing."""
+
+        hosted = [z for z in self.zones.list() if host_for(z, self._room_on) == self.id]
+        ports = zone_ports(hosted)
+        base = self.settings.state_dir / "spotify-zones"
+        fifo = self.settings.run_dir / "spotify.fifo"
+        for zone in hosted:
+            zid, port = zone["id"], ports[zone["id"]]
+            conf = render_config(
+                device_name=zone["name"], fifo=str(fifo), api_port=port, wait_for_reader=True
+            )
+            changed = self.system.write_if_changed(base / zid / "config.yml", conf, 0o600)
+            unit = zone_unit(zid)
+            if changed and await self.system.is_active(unit):
+                if self._zone_ports.get(zid) == port and zid in self._zone_clients:
+                    if not await self._zone_clients[zid].set_device_name(zone["name"]):
+                        await self.system.systemctl("restart", unit)
+                else:
+                    await self.system.systemctl("restart", unit)
+            if self.settings.manage_system and not fifo.exists():
+                with contextlib.suppress(OSError):
+                    fifo.parent.mkdir(parents=True, exist_ok=True)
+                    os.mkfifo(fifo)
+            await self.system.ensure_active(unit)
+            if self._zone_ports.get(zid) != port or zid not in self._zone_clients:
+                self._zone_clients[zid] = LibrespotClient(f"http://127.0.0.1:{port}", self.http)
+                self._zone_ports[zid] = port
+        # Zones gone, or now hosted by another room.
+        keep = {z["id"] for z in hosted}
+        stale = set(self._zone_clients) - keep
+        with contextlib.suppress(OSError):
+            stale |= {d.name for d in base.iterdir() if d.is_dir()} - keep
+        for zid in stale:
+            await self.system.ensure_stopped(zone_unit(zid))
+            self._zone_clients.pop(zid, None)
+            self._zone_ports.pop(zid, None)
+            shutil.rmtree(base / zid, ignore_errors=True)
+            if self.active_zone == zid:
+                self.active_zone = None
+        await self._zone_playback(hosted)
+
+    async def _zone_playback(self, hosted: list[dict[str, Any]]) -> None:
+        if self._zone_task is not None and not self._zone_task.done():
+            return  # still grouping
+        if self.active_zone is not None:
+            client = self._zone_clients.get(self.active_zone)
+            status = await client.status() if client else None
+            if not (is_playing(status) or is_paused(status)):
+                logger.info("zone %s: stopped", self.active_zone)
+                self.active_zone = None
+            elif is_playing(await self._spotify_main.status()):
+                # The room's own Spotify device started (another account):
+                # last one started wins.
+                logger.info("zone %s: the room's own Spotify took over", self.active_zone)
+                if client is not None:
+                    with contextlib.suppress(httpx.HTTPError):
+                        await client.command("pause")
+                self.active_zone = None
+                return
+        for zone in hosted:
+            if zone["id"] == self.active_zone:
+                continue
+            client = self._zone_clients.get(zone["id"])
+            if client is not None and is_playing(await client.status()):
+                self._zone_task = asyncio.create_task(self._start_zone(zone))
+                return
+
+    async def _start_zone(self, zone: dict[str, Any]) -> None:
+        """Someone played to this zone in Spotify: group its rooms here."""
+
+        previous = self.active_zone
+        if previous is not None and previous in self._zone_clients:
+            with contextlib.suppress(httpx.HTTPError):
+                await self._zone_clients[previous].command("pause")
+        if is_playing(await self._spotify_main.status()):
+            with contextlib.suppress(httpx.HTTPError):
+                await self._spotify_main.command("pause")
+        self.active_zone = zone["id"]
+        members = [m for m in zone["members"] if self._room_on(m)]
+        if self.id in members:
+            members.remove(self.id)
+        members.insert(0, self.id)
+        logger.info("zone %s: playing; grouping %s", zone["name"], ", ".join(members))
+        try:
+            if not self.is_leader:
+                await self.leave(self.id)
+            await self.set_members(self.id, members, lead=True)
+        except (EngineError, httpx.HTTPError) as exc:
+            logger.warning("zone %s: grouping failed: %s", zone["name"], exc)
+        self.kick()
+
+    def create_zone(self, name: str, members: list[str]) -> dict[str, Any]:
+        try:
+            zone = self.zones.create(name, members, self._zone_rooms())
+        except ZoneError as exc:
+            raise EngineError(400, str(exc)) from exc
+        self.kick()
+        return zone
+
+    def update_zone(self, zid: str, name: str, members: list[str]) -> dict[str, Any]:
+        try:
+            zone = self.zones.update(zid, name, members, self._zone_rooms())
+        except ZoneError as exc:
+            raise EngineError(400, str(exc)) from exc
+        except KeyError as exc:
+            raise EngineError(404, "Unknown zone") from exc
+        self.kick()
+        return zone
+
+    def delete_zone(self, zid: str) -> None:
+        try:
+            self.zones.delete(zid)
+        except KeyError as exc:
+            raise EngineError(404, "Unknown zone") from exc
+        self.kick()
 
     async def speaker_key(self, action: str) -> None:
         """A button on this room's Bluetooth speaker (see speaker_keys.py)."""
@@ -2147,7 +2315,7 @@ class Engine:
         return await self._spotify_info_local()
 
     async def _spotify_info_local(self) -> dict[str, Any]:
-        status = await self.spotify.status()
+        status = await self._spotify_main.status()
         state = read_state(self.settings.spotify_dir)
         return {
             "leader_id": self.id,
@@ -2179,7 +2347,7 @@ class Engine:
         if not self.settings.manage_system:
             return await self._spotify_info_local()
         async with self._spotify_login_lock:
-            current = await self.spotify.status()
+            current = await self._spotify_main.status()
             if current and current.get("username") == username:
                 return await self._spotify_info_local()
             self._spotify_login_active = True
@@ -2281,7 +2449,7 @@ class Engine:
         if not self.settings.manage_system:
             return await self._spotify_info_local()
         async with self._spotify_login_lock:
-            status = await self.spotify.status()
+            status = await self._spotify_main.status()
             if status and status.get("username"):
                 return await self._spotify_info_local()
             if self._spotify_pair_task is not None and not self._spotify_pair_task.done():
@@ -2301,7 +2469,7 @@ class Engine:
             await self.system.systemctl("start", SPOTIFY_UNIT)
             code = None
             for _ in range(30):
-                code = await self.spotify.auth_code()
+                code = await self._spotify_main.auth_code()
                 if code:
                     break
                 await asyncio.sleep(0.5)
@@ -2346,11 +2514,11 @@ class Engine:
         try:
             deadline = time.monotonic() + self.SPOTIFY_PAIR_WAIT
             while time.monotonic() < deadline:
-                status = await self.spotify.status()
+                status = await self._spotify_main.status()
                 if status and status.get("username"):
                     ok = True
                     break
-                code = await self.spotify.auth_code()
+                code = await self._spotify_main.auth_code()
                 if code:
                     self._spotify_pair = code
                 await asyncio.sleep(2)
@@ -2379,7 +2547,7 @@ class Engine:
     async def _wait_spotify_user(self, username: str, seconds: float) -> bool:
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
-            status = await self.spotify.status()
+            status = await self._spotify_main.status()
             if status and status.get("username"):
                 return True
             await asyncio.sleep(1)

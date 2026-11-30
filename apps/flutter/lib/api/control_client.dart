@@ -11,6 +11,7 @@ import '../models/player_settings.dart';
 import '../models/podcast.dart';
 import '../models/radio_station.dart';
 import '../models/room.dart';
+import '../models/zone.dart';
 
 /// HTTP + WebSocket client for a player's freesounderd v2 API.
 ///
@@ -124,6 +125,20 @@ class ControlApiClient {
 
   Future<void> setGroupMembers(String groupId, List<String> memberIds) =>
       _send('PUT', '/api/v2/groups/$groupId/members', {'members': memberIds});
+
+  /// Zones: rooms that show in Spotify as one speaker (0.6.22).
+  Future<List<Zone>> listZones() async {
+    final data = await _getJson('/api/v2/zones') as List<dynamic>;
+    return [for (final item in data) Zone.fromJson(item as Map<String, dynamic>)];
+  }
+
+  Future<void> createZone(String name, List<String> memberIds) =>
+      _send('POST', '/api/v2/zones', {'name': name, 'members': memberIds});
+
+  Future<void> updateZone(String id, String name, List<String> memberIds) =>
+      _send('PUT', '/api/v2/zones/${Uri.encodeComponent(id)}', {'name': name, 'members': memberIds});
+
+  Future<void> deleteZone(String id) => _send('DELETE', '/api/v2/zones/${Uri.encodeComponent(id)}');
 
   Future<List<RadioStation>> searchRadio({String? query, String? country, String? tag}) async {
     final data = await _getJson('/api/v2/radio/search', {

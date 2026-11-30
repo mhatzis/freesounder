@@ -42,6 +42,7 @@ install -m 0755 files/usr/lib/freesounder/ssh-developer "${ROOTFS_DIR}/usr/lib/f
 install -m 0755 files/usr/sbin/freesounder-setup "${ROOTFS_DIR}/usr/sbin/freesounder-setup"
 install -m 0644 files/etc/systemd/system/freesounderd.service "${ROOTFS_DIR}/etc/systemd/system/freesounderd.service"
 install -m 0644 files/etc/systemd/system/freesounder-spotify.service "${ROOTFS_DIR}/etc/systemd/system/freesounder-spotify.service"
+install -m 0644 "files/etc/systemd/system/freesounder-spotify-zone@.service" "${ROOTFS_DIR}/etc/systemd/system/freesounder-spotify-zone@.service"
 # MPD + upmpdcli: music library, podcasts, UPnP/DLNA (0.6.12).
 install -d "${ROOTFS_DIR}/etc/freesounder"
 install -m 0644 files/etc/freesounder/mpd.conf "${ROOTFS_DIR}/etc/freesounder/mpd.conf"

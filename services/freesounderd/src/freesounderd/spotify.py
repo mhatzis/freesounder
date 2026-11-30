@@ -21,6 +21,7 @@ def render_config(
     api_port: int = 3678,
     token_login: tuple[str, str] | None = None,
     device_auth: bool = False,
+    wait_for_reader: bool = False,
 ) -> str:
     """go-librespot config.yml (YAML is a superset of JSON for scalars).
 
@@ -61,6 +62,9 @@ def render_config(
             "audio_backend: pipe",
             f"audio_output_pipe: {json.dumps(fifo)}",
             "audio_output_pipe_format: s16le",
+            # Zone devices (0.6.22) may start before their host leads a group:
+            # wait for snapserver to open the pipe instead of failing.
+            *(["audio_output_pipe_wait_for_reader: true"] if wait_for_reader else []),
             "bitrate: 320",
             "volume_steps: 100",
             "initial_volume: 100",

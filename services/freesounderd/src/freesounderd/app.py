@@ -50,6 +50,7 @@ from freesounderd.models import (
     SshDeveloperBody,
     SshDeveloperStatus,
     VolumeBody,
+    ZoneBody,
 )
 from freesounderd.mpd import MpdError
 from freesounderd.podcasts import PodcastError
@@ -343,6 +344,24 @@ def create_app(
     async def set_members(gid: str, body: GroupMembersBody) -> list[dict[str, Any]]:
         await engine.set_members(gid, body.members)
         return engine._public_groups()
+
+    # -------------------------------------------------------------- zones (0.6.22)
+    @app.get("/api/v2/zones")
+    async def zones() -> list[dict[str, Any]]:
+        return engine.zone_list()
+
+    @app.post("/api/v2/zones")
+    async def create_zone(body: ZoneBody) -> dict[str, Any]:
+        return engine.create_zone(body.name, body.members)
+
+    @app.put("/api/v2/zones/{zid}")
+    async def update_zone(zid: str, body: ZoneBody) -> dict[str, Any]:
+        return engine.update_zone(zid, body.name, body.members)
+
+    @app.delete("/api/v2/zones/{zid}")
+    async def delete_zone(zid: str) -> dict[str, Any]:
+        engine.delete_zone(zid)
+        return {"ok": True}
 
     @app.post("/api/v2/rooms/{rid}/join")
     async def join(rid: str, body: JoinBody) -> dict[str, Any]:

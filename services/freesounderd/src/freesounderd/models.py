@@ -178,6 +178,13 @@ class AirplayVolumeBody(BaseModel):
     airplay_db: float = Field(ge=-144, le=0)
 
 
+class ZoneBody(BaseModel):
+    """A zone: rooms that show in Spotify as one speaker (0.6.22)."""
+
+    name: str = Field(min_length=1, max_length=40)
+    members: list[str] = Field(min_length=2, max_length=32)
+
+
 class SeekBody(BaseModel):
     position_ms: int = Field(ge=0)
 
