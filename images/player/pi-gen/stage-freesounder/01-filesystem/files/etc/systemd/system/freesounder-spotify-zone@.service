@@ -1,0 +1,13 @@
+[Unit]
+Description=FreeSounder Spotify Connect device for zone %i (started by freesounderd on the zone's host)
+After=network-online.target avahi-daemon.service freesounderd.service
+Wants=network-online.target
+ConditionPathExists=/var/lib/freesounder/spotify-zones/%i/config.yml
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/go-librespot --config_dir /var/lib/freesounder/spotify-zones/%i
+Restart=on-failure
+RestartSec=3
+User=root
+Nice=-5
