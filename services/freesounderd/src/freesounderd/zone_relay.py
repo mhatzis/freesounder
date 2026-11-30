@@ -29,6 +29,7 @@ logger = logging.getLogger(__name__)
 RATE = 44100 * 2 * 2  # s16le stereo bytes per second
 FRAME = 4
 TICK = 0.02
+IDLE_TICK = 0.1  # nothing playing: wake less often (several zones on a Pi Zero)
 SILENCE_AFTER = 0.25  # no audio for this long: Sonos gets silence
 MAX_DELAY = 8.0
 LISTENER_QUEUE = 250  # ~5 s of 20 ms chunks per Sonos listener
@@ -176,11 +177,15 @@ class ZoneRelay:
     async def _run(self) -> None:
         start = time.monotonic()
         taken = 0
-        last_audio = time.monotonic()
-        silence = bytes(_frames(RATE * TICK))
+        last_audio = time.monotonic() - 60
+        last_loop = time.monotonic()
+        # Be the pipe's reader at once: the zone's Spotify device waits for
+        # one (and answers nothing meanwhile) before it plays.
+        self._open_source()
         while True:
-            await asyncio.sleep(TICK)
+            await asyncio.sleep(TICK if time.monotonic() - last_audio < 1.0 else IDLE_TICK)
             now = time.monotonic()
+            elapsed, last_loop = now - last_loop, now
             # Read in real time (go-librespot is paced by its pipe filling up).
             want = _frames((now - start) * RATE - taken)
             chunk = self._read(min(want, RATE))
@@ -195,8 +200,8 @@ class ZoneRelay:
                 # Paused or between tracks: restart the clock on the next audio,
                 # and keep the Sonos stream alive with silence.
                 start, taken = now, 0
-                if now - last_audio > SILENCE_AFTER:
-                    self._to_listeners(silence)
+                if self._listeners and now - last_audio > SILENCE_AFTER:
+                    self._to_listeners(bytes(_frames(RATE * min(elapsed, 0.5))))
             out = self.feed(chunk)
             if out:
                 self.bytes_out += len(out)

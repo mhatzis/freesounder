@@ -10,7 +10,7 @@ import httpx
 
 from freesounderd.sonos import SonosManager
 from freesounderd.zone_relay import RATE, ZoneRelay
-from freesounderd.zones import PORT_BASE, Zones
+from freesounderd.zones import Zones
 
 from .conftest import Lan, settle
 from .fake_sonos import FakeSonos
@@ -113,7 +113,7 @@ async def test_zone_with_sonos_streams_to_it(lan: Lan, make_player) -> None:
     assert f"zone-{zid}.fifo" in conf, "the zone's device writes into the relay's pipe"
     assert (b.settings.run_dir / f"zone-{zid}.fifo").exists()
     # Played in Spotify.
-    lan.spotify[f"{b.ip}:{PORT_BASE}"] = dict(SPOTIFY_PLAYING)
+    lan.spotify[f"{b.ip}:{b.engine._zone_ports[zid]}"] = dict(SPOTIFY_PLAYING)
     for _ in range(4):
         await settle(lan, [a, b])
         if b.engine._zone_task is not None:
@@ -133,7 +133,7 @@ async def test_zone_with_sonos_streams_to_it(lan: Lan, make_player) -> None:
     assert b.engine._relays[zid].delay == 4.5
     # Stopped in Spotify: the Sonos stops; the relay keeps reading the pipe
     # (0.6.28: the zone's device must never wait for a reader).
-    lan.spotify[f"{b.ip}:{PORT_BASE}"] = {"stopped": True}
+    lan.spotify[f"{b.ip}:{b.engine._zone_ports[zid]}"] = {"stopped": True}
     await settle(lan, [a, b])
     assert b.engine.active_zone is None
     assert b.engine._relays[zid].running
@@ -184,3 +184,96 @@ def test_relay_reports_how_long_since_audio() -> None:
     assert relay.idle_for() >= 30
     relay.last_audio_at = time.monotonic()
     assert relay.idle_for() < 1
+
+
+async def _sonos_zone(lan: Lan, make_player):
+    lan.spotify_follows = True
+    a, b = await setup_household(make_player, ("10.0.0.1", "Pi 5"), ("10.0.0.2", "Pi 4"))
+    fake = FakeSonos({"10.0.0.50": (PATIO, "Patio")})
+
+    async def discover() -> set[str]:
+        return {"10.0.0.50"}
+
+    for p in (a, b):
+        mgr = SonosManager(
+            httpx.AsyncClient(transport=httpx.MockTransport(fake.handle)), discover=discover
+        )
+        p.engine.sonos = mgr
+        await mgr.refresh(force=True)
+    await settle(lan, [a, b])
+    res = await a.client.post(
+        "/api/v2/zones", json={"name": "Out back", "members": [b.id, a.id, f"sonos-{PATIO}"]}
+    )
+    zid = res.json()["id"]
+    await settle(lan, [a, b])
+    dev = f"{b.ip}:{b.engine._zone_ports[zid]}"
+    lan.spotify[dev] = dict(SPOTIFY_PLAYING)
+    for _ in range(4):
+        await settle(lan, [a, b])
+        if b.engine._zone_task is not None:
+            await b.engine._zone_task
+    assert b.engine.active_zone == zid
+    assert fake.transport[PATIO]["state"] == "PLAYING"
+    return a, b, fake, zid, dev
+
+
+async def test_long_pause_stops_the_sonos_and_play_restarts_it(
+    lan: Lan, make_player, monkeypatch
+) -> None:
+    from freesounderd import engine as engine_mod
+
+    a, b, fake, zid, dev = await _sonos_zone(lan, make_player)
+    monkeypatch.setattr(engine_mod, "ZONE_SONOS_PAUSE_STOP", 0.0)
+    lan.spotify[dev]["paused"] = True
+    await settle(lan, [a, b])
+    await settle(lan, [a, b])
+    assert b.engine.active_zone == zid, "paused is not over"
+    assert fake.transport[PATIO]["state"] == "STOPPED"
+    lan.spotify[dev]["paused"] = False
+    await settle(lan, [a, b])
+    assert fake.transport[PATIO]["state"] == "PLAYING", "played again: the Sonos follows"
+    for p in (a, b):
+        await p.engine.stop()
+
+
+async def test_another_source_on_the_group_ends_the_zone(lan: Lan, make_player) -> None:
+    a, b, fake, zid, _dev = await _sonos_zone(lan, make_player)
+    res = await a.client.post(
+        f"/api/v2/groups/{b.id}/radio", json={"url": "http://r/s", "name": "R FM"}
+    )
+    assert res.status_code == 200
+    await settle(lan, [a, b])
+    await settle(lan, [a, b])
+    assert b.engine.source == "radio"
+    assert b.engine.active_zone is None
+    assert fake.transport[PATIO]["state"] == "STOPPED"
+    for p in (a, b):
+        await p.engine.stop()
+
+
+async def test_stream_answers_a_head_check(lan: Lan, make_player) -> None:
+    a, b, _fake, zid, _dev = await _sonos_zone(lan, make_player)
+    res = await b.client.head(f"/api/v2/zones/{zid}/stream.mp3")
+    assert res.status_code == 200 and res.headers["content-type"] == "audio/mpeg"
+    assert (await a.client.head(f"/api/v2/zones/{zid}/stream.mp3")).status_code == 404
+    for p in (a, b):
+        await p.engine.stop()
+
+
+async def test_players_share_the_sonos_they_reach(lan: Lan, make_player) -> None:
+    a, b = await setup_household(make_player, ("10.0.0.1", "Pi 5"), ("10.0.0.2", "Pi 4"))
+    a.engine.sonos.known_ips.add("192.168.1.18")
+    await settle(lan, [a, b])
+    assert "192.168.1.18" in b.engine.sonos.known_ips, "b's own search may be blocked"
+
+
+async def test_deleting_a_playing_zone_stops_its_sonos(lan: Lan, make_player) -> None:
+    a, b, fake, zid, _dev = await _sonos_zone(lan, make_player)
+    assert (await a.client.delete(f"/api/v2/zones/{zid}")).status_code == 200
+    await settle(lan, [a, b])
+    await settle(lan, [a, b])
+    assert b.engine.active_zone is None
+    assert zid not in b.engine._relays
+    assert fake.transport[PATIO]["state"] == "STOPPED"
+    for p in (a, b):
+        await p.engine.stop()

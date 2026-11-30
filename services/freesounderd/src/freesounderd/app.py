@@ -365,13 +365,15 @@ def create_app(
     async def update_zone(zid: str, body: ZoneBody) -> dict[str, Any]:
         return engine.update_zone(zid, body.name, body.members, body.delay_ms)
 
-    @app.get("/api/v2/zones/{zid}/stream.mp3")
-    async def zone_stream(zid: str) -> StreamingResponse:
+    @app.api_route("/api/v2/zones/{zid}/stream.mp3", methods=["GET", "HEAD"])
+    async def zone_stream(zid: str, request: Request) -> Response:
         """The zone's live audio for its Sonos speakers (0.6.23)."""
 
         relay = engine._relays.get(zid)
         if relay is None or not relay.running:
-            raise HTTPException(status_code=404, detail="That zone is not playing here.")
+            raise HTTPException(status_code=404, detail="That zone is not hosted here.")
+        if request.method == "HEAD":  # a Sonos may check the stream first
+            return Response(media_type="audio/mpeg", headers={"Cache-Control": "no-cache"})
         zone = engine.zones.get(zid) or {}
         return StreamingResponse(
             mp3_stream(relay, settings.ffmpeg_bin),

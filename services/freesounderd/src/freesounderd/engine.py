@@ -105,6 +105,7 @@ def _without_name(conf: str) -> str:
     return "\n".join(ln for ln in conf.splitlines() if not ln.startswith("device_name:"))
 
 
+ZONE_SONOS_PAUSE_STOP = 600.0  # s paused before a zone's Sonos speakers stop
 ZONE_LOST_AFTER = 15.0  # s without an answer before a playing zone counts as gone
 SILENT_HEAL_AFTER = 8.0  # s of "playing" without audio before the track is reloaded
 HEAL_EVERY = 60.0
@@ -291,6 +292,9 @@ class Engine:
         # Every hosted zone's pipe is read by a relay (0.6.28): zone id -> relay.
         self._relays: dict[str, ZoneRelay] = {}
         self._zone_miss_since: float | None = None
+        self._zone_paused_since: float | None = None
+        self._zone_sonos_on: frozenset[str] = frozenset()  # Sonos playing the zone
+        self._zone_doc: dict[str, Any] | None = None  # the playing zone, even if deleted
         self._zone_started_at = 0.0
         self._silent_since: float | None = None
         self._healed_at = -1e9
@@ -403,6 +407,9 @@ class Engine:
             "pod_rev": self.podcasts.rev(),
             "zones": self.zones.doc(),
             "zone": self.active_zone,
+            # Sonos speakers this player can reach (0.6.28): players whose own
+            # SSDP search is blocked still reach them by address.
+            "sonos_ips": sorted(self.sonos.known_ips)[:16],
             "power_warning": power_warning(self.settings.state_dir),
             "known": {
                 pid: [r.get("ip"), int(r.get("port", 8080))]
@@ -866,6 +873,9 @@ class Engine:
             self.peers[pid] = rec
             if float(rec.get("pod_rev") or 0) > self.podcasts.rev():
                 await self._pull_podcasts(pid, ip, port)
+            for ip in rec.get("sonos_ips") or []:
+                if isinstance(ip, str) and ip and len(self.sonos.known_ips) < 32:
+                    self.sonos.known_ips.add(ip)
             if self.zones.adopt(rec.get("zones")):
                 logger.info("zones: took the newer list from %s", rec.get("room", pid))
             self.peer_hints.pop(pid, None)
@@ -2198,8 +2208,15 @@ class Engine:
                         await client.command("pause")
                 await self._end_zone(self.active_zone)
                 return
+            elif self.source not in ("spotify", "none"):
+                # The group plays something else now (radio from the app...):
+                # the zone is over and its Sonos speakers stop.
+                logger.info("zone %s: the group now plays %s", self.active_zone, self.source)
+                await self._end_zone(self.active_zone)
+                return
             else:
-                return  # playing or paused: carry on
+                await self._zone_sonos_rules(status)
+                return
         for zone in hosted:
             if zone["id"] == self.active_zone:
                 continue
@@ -2221,7 +2238,10 @@ class Engine:
         if previous is not None and previous != zone["id"]:
             await self._end_zone(previous)
         self.active_zone = zone["id"]
+        self._zone_doc = dict(zone)
         self._zone_miss_since = None
+        self._zone_paused_since = None
+        self._zone_sonos_on = frozenset()
         self._zone_started_at = time.monotonic()
         members = [m for m in player_members(zone) if self._room_on(m)]
         if self.id in members:
@@ -2237,10 +2257,51 @@ class Engine:
         await self._zone_sonos(zone)
         self.kick()
 
+    async def _zone_sonos_rules(self, status: dict[str, Any] | None) -> None:
+        """While a zone plays: its Sonos speakers follow (0.6.28).
+
+        A long pause stops them (they would play silence for ever); playing
+        again, or a Sonos added to the zone meanwhile, starts them again.
+        """
+
+        zone = self.zones.get(self.active_zone or "")
+        if zone is None or not has_sonos(zone):
+            return
+        now = time.monotonic()
+        if is_paused(status):
+            if self._zone_paused_since is None:
+                self._zone_paused_since = now
+            if self._zone_sonos_on and now - self._zone_paused_since > ZONE_SONOS_PAUSE_STOP:
+                logger.info("zone %s: paused for long; stopping its Sonos", zone["name"])
+                await self._stop_zone_sonos(zone)
+            return
+        self._zone_paused_since = None
+        if is_playing(status) and self._zone_sonos_on != frozenset(sonos_members(zone)):
+            await self._zone_sonos(zone)
+
+    async def _stop_zone_sonos(self, zone: dict[str, Any] | None) -> None:
+        for sid in sonos_members(zone) if zone else []:
+            if self.sonos.get(sid) is None:
+                continue
+            with contextlib.suppress(SonosError, httpx.HTTPError):
+                await self.sonos.control(sid, "stop")
+        self._zone_sonos_on = frozenset()
+
     async def _zone_sonos(self, zone: dict[str, Any]) -> None:
         """Play the zone's live stream on its Sonos speakers (one Sonos group)."""
 
-        speakers = [sid for sid in sonos_members(zone) if self.sonos.get(sid) is not None]
+        wanted = sonos_members(zone)
+        speakers = [sid for sid in wanted if self.sonos.get(sid) is not None]
+        missing = [sid for sid in wanted if sid not in speakers]
+        if missing:
+            logger.warning(
+                "zone %s: Sonos %s not found from this player (search: %s)",
+                zone["name"],
+                ", ".join(missing),
+                "; ".join(self.sonos.diagnostics()[:1]),
+            )
+        # Tried once per play: not again every tick while one stays missing.
+        self._zone_sonos_on = frozenset(wanted)
         if not speakers:
             return
         first, *others = speakers
@@ -2266,12 +2327,12 @@ class Engine:
         if self.active_zone == zid:
             self.active_zone = None
         self._zone_miss_since = None
-        zone = self.zones.get(zid)
-        for sid in sonos_members(zone) if zone else []:
-            if self.sonos.get(sid) is None:
-                continue
-            with contextlib.suppress(SonosError, httpx.HTTPError):
-                await self.sonos.control(sid, "stop")
+        self._zone_paused_since = None
+        # A zone deleted while it played: its Sonos still has to stop.
+        doc = self._zone_doc if self._zone_doc and self._zone_doc["id"] == zid else None
+        await self._stop_zone_sonos(self.zones.get(zid) or doc)
+        if doc is not None:
+            self._zone_doc = None
 
     async def _spotify_watchdog(self) -> None:
         """Spotify says playing, but no audio arrives: reload the track (0.6.28).

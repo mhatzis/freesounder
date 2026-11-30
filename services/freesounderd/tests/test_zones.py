@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import asyncio
 
-from freesounderd.zones import PORT_BASE
-
 from .conftest import Lan, settle
 from .test_daemon import setup_household
 from .test_pause_prompt import SPOTIFY_PLAYING
@@ -59,7 +57,7 @@ async def test_host_runs_a_spotify_device_named_after_the_zone(lan: Lan, make_pl
     conf = (b.settings.state_dir / "spotify-zones" / zid / "config.yml").read_text()
     assert 'device_name: "Downstairs"' in conf
     assert "audio_output_pipe_wait_for_reader: true" in conf
-    assert f"port: {PORT_BASE}" in conf
+    assert f"port: {b.engine._zone_ports[zid]}" in conf
     # b switched off: c takes the zone over.
     lan.down.add(b.ip)
     for _ in range(3):
@@ -80,7 +78,7 @@ async def test_playing_to_the_zone_groups_its_rooms(lan: Lan, make_player) -> No
     zid = res.json()["id"]
     await settle(lan, [a, b, c])
     # Someone picks "Downstairs" in the Spotify app.
-    lan.spotify[f"{b.ip}:{PORT_BASE}"] = dict(SPOTIFY_PLAYING)
+    lan.spotify[f"{b.ip}:{b.engine._zone_ports[zid]}"] = dict(SPOTIFY_PLAYING)
     for _ in range(4):
         await settle(lan, [a, b, c])
         if b.engine._zone_task is not None:
@@ -98,10 +96,11 @@ async def test_playing_to_the_zone_groups_its_rooms(lan: Lan, make_player) -> No
     await b.client.post(f"/api/v2/groups/{b.id}/pause")
     await asyncio.sleep(0)
     assert any(
-        k == f"{b.ip}:{PORT_BASE}" and path == "/player/pause" for k, path, _ in lan.spotify_calls
+        k == f"{b.ip}:{b.engine._zone_ports[zid]}" and path == "/player/pause"
+        for k, path, _ in lan.spotify_calls
     )
     # Stopped in Spotify: the zone is no longer active, the group stays.
-    lan.spotify[f"{b.ip}:{PORT_BASE}"] = {"stopped": True}
+    lan.spotify[f"{b.ip}:{b.engine._zone_ports[zid]}"] = {"stopped": True}
     await settle(lan, [a, b, c])
     assert b.engine.active_zone is None
     assert c.engine.leader_id == b.id
@@ -112,7 +111,7 @@ async def test_room_own_spotify_wins_over_the_zone(lan: Lan, make_player) -> Non
     res = await a.client.post("/api/v2/zones", json={"name": "Downstairs", "members": [b.id, c.id]})
     zid = res.json()["id"]
     await settle(lan, [a, b, c])
-    lan.spotify[f"{b.ip}:{PORT_BASE}"] = dict(SPOTIFY_PLAYING)
+    lan.spotify[f"{b.ip}:{b.engine._zone_ports[zid]}"] = dict(SPOTIFY_PLAYING)
     for _ in range(4):
         await settle(lan, [a, b, c])
         if b.engine._zone_task is not None:
@@ -122,7 +121,8 @@ async def test_room_own_spotify_wins_over_the_zone(lan: Lan, make_player) -> Non
     await settle(lan, [a, b, c])
     assert b.engine.active_zone is None
     assert any(
-        k == f"{b.ip}:{PORT_BASE}" and path == "/player/pause" for k, path, _ in lan.spotify_calls
+        k == f"{b.ip}:{b.engine._zone_ports[zid]}" and path == "/player/pause"
+        for k, path, _ in lan.spotify_calls
     )
 
 
@@ -146,7 +146,7 @@ async def test_picking_a_zone_does_not_restart_snapserver(lan: Lan, make_player)
     zid = res.json()["id"]
     await settle(lan, [a, b, c])
     assert b.engine._restart_state() == "idle"
-    lan.spotify[f"{b.ip}:{PORT_BASE}"] = dict(SPOTIFY_PLAYING)
+    lan.spotify[f"{b.ip}:{b.engine._zone_ports[zid]}"] = dict(SPOTIFY_PLAYING)
     await b.engine._zone_rules()  # picked in Spotify: grouping starts
     assert b.engine._zone_task is not None and not b.engine._zone_task.done()
     assert b.engine._restart_state() == "playing", "guarded from the very first moment"
@@ -159,7 +159,7 @@ async def test_picking_a_zone_does_not_restart_snapserver(lan: Lan, make_player)
     # ...and rename it once the zone has stopped.
     b.engine.active_zone = None
     b.engine.source = "none"
-    lan.spotify[f"{b.ip}:{PORT_BASE}"] = None
+    lan.spotify[f"{b.ip}:{b.engine._zone_ports[zid]}"] = None
     assert await _snapserver_restarted(b) is True
 
 
@@ -219,7 +219,7 @@ async def test_one_slow_status_answer_does_not_end_the_zone(
     res = await a.client.post("/api/v2/zones", json={"name": "Downstairs", "members": [b.id, c.id]})
     zid = res.json()["id"]
     await settle(lan, [a, b, c])
-    dev = f"{b.ip}:{PORT_BASE}"
+    dev = f"{b.ip}:{b.engine._zone_ports[zid]}"
     lan.spotify[dev] = dict(SPOTIFY_PLAYING)
     for _ in range(4):
         await settle(lan, [a, b, c])
@@ -274,3 +274,13 @@ async def test_silent_spotify_reloads_the_track(lan: Lan, make_player, monkeypat
     lan.spotify_calls.clear()
     await settle(lan, [a], rounds=3)
     assert not [p for _, p, _ in lan.spotify_calls if p == "/player/play"]
+
+
+def test_zone_ports_do_not_move_when_zones_come_and_go() -> None:
+    from freesounderd.zones import ports
+
+    a, b, c = {"id": "z0000000a"}, {"id": "z00000005"}, {"id": "zffffff00"}
+    before = ports([a, c])
+    after = ports([a, b, c])
+    assert after[a["id"]] == before[a["id"]] and after[c["id"]] == before[c["id"]]
+    assert len(set(after.values())) == 3

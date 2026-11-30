@@ -112,6 +112,13 @@ is still to do), 3, 4, 5, 6, 7, 9, 10, 11. Moved to 0.6.20: 8.
   the stream goes to the zone's speaker, not its old group.
 - Spotify playing but silent (output lost, resume does not reopen it): after
   8 s the track is reloaded at its position. Rooms and zones.
+- Second pass: zone device ports come from the zone id (adding a zone no
+  longer restarts another's device); a zone ends when its group plays
+  another source; a zone's Sonos stops after 10 min of pause and starts
+  again on play (or when a Sonos is added); a zone deleted while playing
+  stops its Sonos; players share the Sonos addresses they reach (a player
+  whose SSDP search is blocked still reaches them); the Sonos stream answers
+  HEAD; the relay opens its pipe at once and wakes less often while idle.
 
 ## Next (0.7.x)
 

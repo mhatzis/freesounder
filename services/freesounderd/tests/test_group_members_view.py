@@ -3,7 +3,7 @@
 from .conftest import Lan, settle
 from .test_daemon import setup_household
 from .test_pause_prompt import SPOTIFY_PLAYING
-from .test_zones import PORT_BASE, three
+from .test_zones import three
 
 
 async def _members(p) -> dict[str, list[str]]:
@@ -27,8 +27,9 @@ async def test_zone_group_lists_its_rooms(lan: Lan, make_player) -> None:
     a, b, c = await three(lan, make_player)
     res = await a.client.post("/api/v2/zones", json={"name": "Down", "members": [b.id, c.id]})
     assert res.status_code == 200
+    zid = res.json()["id"]
     await settle(lan, [a, b, c])
-    lan.spotify[f"{b.ip}:{PORT_BASE}"] = dict(SPOTIFY_PLAYING)
+    lan.spotify[f"{b.ip}:{b.engine._zone_ports[zid]}"] = dict(SPOTIFY_PLAYING)
     for _ in range(4):
         await settle(lan, [a, b, c])
         if b.engine._zone_task is not None:

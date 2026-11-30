@@ -212,8 +212,29 @@ def host_for(zone: dict[str, Any], alive: Callable[[str], bool]) -> str | None:
     return next((rid for rid in player_members(zone) if alive(rid)), None)
 
 
+PORT_SLOTS = 90
+
+
 def ports(hosted: list[dict[str, Any]]) -> dict[str, int]:
-    return {z["id"]: PORT_BASE + i for i, z in enumerate(sorted(hosted, key=lambda z: z["id"]))}
+    """API port of each hosted zone's Spotify device.
+
+    Taken from the zone's id, not its place in the list (0.6.28): adding or
+    removing a zone moved the others to new ports, which restarted their
+    devices, cutting a zone that was playing.
+    """
+
+    taken: dict[str, int] = {}
+    used: set[int] = set()
+    for zone in sorted(hosted, key=lambda z: z["id"]):
+        try:
+            slot = int(zone["id"][1:], 16) % PORT_SLOTS
+        except ValueError:
+            slot = sum(zone["id"].encode()) % PORT_SLOTS
+        while slot in used:
+            slot = (slot + 1) % PORT_SLOTS
+        used.add(slot)
+        taken[zone["id"]] = PORT_BASE + slot
+    return taken
 
 
 ZONE_ID = re.compile(r"^z[0-9a-f]{8}$")
